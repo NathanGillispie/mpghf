@@ -4,37 +4,177 @@
 #include <vector>
 #include <gmp.h>
 
-class MPFloat {
+class Complex {
 public:
-    MPFloat() {
-        mpf_init(value_);
+    Complex() {
+        mpf_init(re_);
+        mpf_init(im_);
     }
 
-    MPFloat(const MPFloat&) = delete;
-    MPFloat& operator=(const MPFloat&) = delete;
-
-    MPFloat(MPFloat&& other) noexcept {
-        mpf_init(value_);
-        mpf_swap(value_, other.value_);
+    ~Complex() {
+        mpf_clear(re_);
+        mpf_clear(im_);
     }
 
-    MPFloat& operator=(MPFloat&& other) noexcept {
-        if (this != &other) {
-            mpf_swap(value_, other.value_);
-        }
+    Complex(const Complex&) = delete;
+    Complex& operator=(const Complex&) = delete;
+
+    Complex(Complex&& other) noexcept {
+        mpf_init(re_);
+        mpf_init(im_);
+        mpf_swap(re_, other.re_);
+        mpf_swap(im_, other.im_);
+    }
+
+    Complex& operator=(Complex&& other) noexcept {
+        mpf_swap(re_, other.re_);
+        mpf_swap(im_, other.im_);
         return *this;
     }
 
-    ~MPFloat() {
-        mpf_clear(value_);
+    void copy_from(const Complex& o) {
+        mpf_set(re_, o.re_);
+        mpf_set(im_, o.im_);
     }
 
-    mpf_t& get() { return value_; }
-    const mpf_t& get() const { return value_; }
+    void set_d(double re, double im = 0.0) {
+        mpf_set_d(re_, re);
+        mpf_set_d(im_, im);
+    }
+
+    double get_real_d() const { return mpf_get_d(re_); }
+    double get_imag_d() const { return mpf_get_d(im_); }
+
+    mpf_t& real() { return re_; }
+    const mpf_t& real() const { return re_; }
+    mpf_t& imag() { return im_; }
+    const mpf_t& imag() const { return im_; }
+
+    Complex& operator+=(const Complex& o) {
+        mpf_add(re_, re_, o.re_);
+        mpf_add(im_, im_, o.im_);
+        return *this;
+    }
+
+    Complex& operator-=(const Complex& o) {
+        mpf_sub(re_, re_, o.re_);
+        mpf_sub(im_, im_, o.im_);
+        return *this;
+    }
+
+    Complex& operator*=(const Complex& o) {
+        mpf_t ac, bd, ad, bc;
+        mpf_init(ac); mpf_init(bd); mpf_init(ad); mpf_init(bc);
+        mpf_mul(ac, re_, o.re_);
+        mpf_mul(bd, im_, o.im_);
+        mpf_mul(ad, re_, o.im_);
+        mpf_mul(bc, im_, o.re_);
+        mpf_sub(re_, ac, bd);
+        mpf_add(im_, ad, bc);
+        mpf_clear(ac); mpf_clear(bd); mpf_clear(ad); mpf_clear(bc);
+        return *this;
+    }
+
+    Complex& operator/=(const Complex& o) {
+        mpf_t ac, bd, bc, ad, c2, d2, den;
+        mpf_init(ac); mpf_init(bd); mpf_init(bc); mpf_init(ad);
+        mpf_init(c2); mpf_init(d2); mpf_init(den);
+        mpf_mul(ac, re_, o.re_);
+        mpf_mul(bd, im_, o.im_);
+        mpf_mul(bc, im_, o.re_);
+        mpf_mul(ad, re_, o.im_);
+        mpf_mul(c2, o.re_, o.re_);
+        mpf_mul(d2, o.im_, o.im_);
+        mpf_add(den, c2, d2);
+        mpf_add(re_, ac, bd);
+        mpf_div(re_, re_, den);
+        mpf_sub(im_, bc, ad);
+        mpf_div(im_, im_, den);
+        mpf_clear(ac); mpf_clear(bd); mpf_clear(bc); mpf_clear(ad);
+        mpf_clear(c2); mpf_clear(d2); mpf_clear(den);
+        return *this;
+    }
+
+    friend Complex operator+(const Complex& a, const Complex& b) {
+        Complex r;
+        mpf_add(r.re_, a.re_, b.re_);
+        mpf_add(r.im_, a.im_, b.im_);
+        return r;
+    }
+
+    friend Complex operator-(const Complex& a, const Complex& b) {
+        Complex r;
+        mpf_sub(r.re_, a.re_, b.re_);
+        mpf_sub(r.im_, a.im_, b.im_);
+        return r;
+    }
+
+    friend Complex operator*(const Complex& a, const Complex& b) {
+        Complex r;
+        mpf_t ac, bd, ad, bc;
+        mpf_init(ac); mpf_init(bd); mpf_init(ad); mpf_init(bc);
+        mpf_mul(ac, a.re_, b.re_);
+        mpf_mul(bd, a.im_, b.im_);
+        mpf_mul(ad, a.re_, b.im_);
+        mpf_mul(bc, a.im_, b.re_);
+        mpf_sub(r.re_, ac, bd);
+        mpf_add(r.im_, ad, bc);
+        mpf_clear(ac); mpf_clear(bd); mpf_clear(ad); mpf_clear(bc);
+        return r;
+    }
+
+    friend Complex operator/(const Complex& a, const Complex& b) {
+        Complex r;
+        mpf_t ac, bd, bc, ad, c2, d2, den;
+        mpf_init(ac); mpf_init(bd); mpf_init(bc); mpf_init(ad);
+        mpf_init(c2); mpf_init(d2); mpf_init(den);
+        mpf_mul(ac, a.re_, b.re_);
+        mpf_mul(bd, a.im_, b.im_);
+        mpf_mul(bc, a.im_, b.re_);
+        mpf_mul(ad, a.re_, b.im_);
+        mpf_mul(c2, b.re_, b.re_);
+        mpf_mul(d2, b.im_, b.im_);
+        mpf_add(den, c2, d2);
+        mpf_add(r.re_, ac, bd);
+        mpf_div(r.re_, r.re_, den);
+        mpf_sub(r.im_, bc, ad);
+        mpf_div(r.im_, r.im_, den);
+        mpf_clear(ac); mpf_clear(bd); mpf_clear(bc); mpf_clear(ad);
+        mpf_clear(c2); mpf_clear(d2); mpf_clear(den);
+        return r;
+    }
+
+    Complex operator-() const {
+        Complex r;
+        mpf_neg(r.re_, re_);
+        mpf_neg(r.im_, im_);
+        return r;
+    }
+
+    Complex conj() const {
+        Complex r;
+        mpf_set(r.re_, re_);
+        mpf_neg(r.im_, im_);
+        return r;
+    }
 
 private:
-    mpf_t value_;
+    mpf_t re_;
+    mpf_t im_;
 };
+
+// Multiply a real mpf scalar by a Complex value
+inline Complex scale_real(const mpf_t r, const Complex& z) {
+    Complex out;
+    mpf_mul(out.real(), r, z.real());
+    mpf_mul(out.imag(), r, z.imag());
+    return out;
+}
+
+// Hermitian eigenvalue decomposition via cyclic Jacobi rotations.
+// A (n×n Hermitian) is destroyed. W[0..n-1] receives eigenvalues in
+// ascending order. V[n×n] receives the corresponding eigenvectors as columns.
+void eighe(int n, Complex* A, Complex* W, Complex* V);
 
 class SCFSolver {
 public:
@@ -49,17 +189,22 @@ public:
     void run_scf(int maxiter);
     double get_energy() const;
     void get_density(double* D_out) const;
+    void get_X(double* X_out) const;
     int get_nao() const { return nao_; }
 
 private:
     int nao_;
 
-    std::vector<double> S_;
-    std::vector<double> Hcore_;
-    std::vector<double> eri_;
+    void compute_X();
 
-    std::vector<MPFloat> D_;
-    MPFloat energy_;
+    std::vector<Complex> S_;
+    std::vector<Complex> Hcore_;
+    std::vector<Complex> eri_;
+
+    std::vector<Complex> X_;
+    std::vector<Complex> F_;
+    std::vector<Complex> D_;
+    Complex energy_;
 };
 
 #endif

@@ -3,6 +3,8 @@
 #include <numpy/arrayobject.h>
 #include "scf.hpp"
 
+#define MPF_PRECISION 64
+
 typedef struct {
     PyObject_HEAD
     SCFSolver* solver;
@@ -31,7 +33,7 @@ static int PySCF_init(PySCFObject* self, PyObject* args, PyObject* kwds) {
 
     int nao = PyArray_DIM(S_arr, 0);
 
-    mpf_set_default_prec(256);
+    mpf_set_default_prec(MPF_PRECISION);
     self->solver = new SCFSolver(
         nao,
         (double*) PyArray_DATA(S_arr),
@@ -53,10 +55,12 @@ static PyObject* PySCF_set_density(PySCFObject* self, PyObject* args) {
         return NULL;
 
     PyArrayObject* D_arr =
-        (PyArrayObject*) PyArray_FROM_OTF(D_obj, NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
+        (PyArrayObject*) PyArray_FROM_OTF(D_obj, NPY_COMPLEX128, NPY_ARRAY_IN_ARRAY);
+    if (!D_arr) return NULL;
 
     self->solver->set_density((double*) PyArray_DATA(D_arr));
 
+    Py_DECREF(D_arr);
     Py_RETURN_NONE;
 }
 
@@ -76,15 +80,14 @@ static PyObject* PySCF_get_density(PySCFObject* self, PyObject* Py_UNUSED(ignore
     }
 
     int nao = self->solver->get_nao();
+    npy_intp dim = 2 * nao;
+    npy_intp dims[2] = {dim, dim};
 
-    npy_intp dims[2] = {nao, nao};
-
-    PyObject* array_obj = PyArray_SimpleNew(2, dims, NPY_DOUBLE);
+    PyObject* array_obj = PyArray_SimpleNew(2, dims, NPY_COMPLEX128);
     if (!array_obj)
         return NULL;
 
     PyArrayObject* array = (PyArrayObject*)array_obj;
-
     double* data = (double*)PyArray_DATA(array);
 
     self->solver->get_density(data);
@@ -92,9 +95,26 @@ static PyObject* PySCF_get_density(PySCFObject* self, PyObject* Py_UNUSED(ignore
     return array_obj;
 }
 
+static PyObject* PySCF_get_X(PySCFObject* self, PyObject* Py_UNUSED(ignored)) {
+    if (!self->solver) {
+        PyErr_SetString(PyExc_RuntimeError, "Solver not initialized.");
+        return NULL;
+    }
+
+    int nao = self->solver->get_nao();
+    npy_intp dims[2] = {nao, nao};
+
+    PyObject* array_obj = PyArray_SimpleNew(2, dims, NPY_COMPLEX128);
+    if (!array_obj) return NULL;
+
+    self->solver->get_X((double*)PyArray_DATA((PyArrayObject*)array_obj));
+    return array_obj;
+}
+
 static PyMethodDef PySCF_methods[] = {
     {"set_density", (PyCFunction)PySCF_set_density, METH_VARARGS, NULL},
     {"get_density", (PyCFunction)PySCF_get_density, METH_NOARGS, NULL},
+    {"get_X",       (PyCFunction)PySCF_get_X,       METH_NOARGS,  NULL},
     {"run_scf", (PyCFunction)PySCF_run, METH_VARARGS, NULL},
     {NULL}
 };
