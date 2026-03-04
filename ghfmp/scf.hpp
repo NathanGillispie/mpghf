@@ -4,6 +4,50 @@
 #include <vector>
 #include <gmp.h>
 
+class Complex;
+
+class Real {
+public:
+    Real() { mpf_init(val_); }
+    ~Real() { mpf_clear(val_); }
+
+    Real(const Real&) = delete;
+    Real& operator=(const Real&) = delete;
+
+    Real(Real&& o) noexcept { mpf_init(val_); mpf_swap(val_, o.val_); }
+    Real& operator=(Real&& o) noexcept { mpf_swap(val_, o.val_); return *this; }
+
+    void copy_from(const Real& o) { mpf_set(val_, o.val_); }
+    void set_d(double v) { mpf_set_d(val_, v); }
+    double get_d() const { return mpf_get_d(val_); }
+
+    mpf_t& get() { return val_; }
+    const mpf_t& get() const { return val_; }
+
+    Real& operator+=(const Real& o) { mpf_add(val_, val_, o.val_); return *this; }
+    Real& operator-=(const Real& o) { mpf_sub(val_, val_, o.val_); return *this; }
+    Real& operator*=(const Real& o) { mpf_mul(val_, val_, o.val_); return *this; }
+    Real& operator/=(const Real& o) { mpf_div(val_, val_, o.val_); return *this; }
+
+    friend Real operator+(const Real& a, const Real& b) {
+        Real r; mpf_add(r.val_, a.val_, b.val_); return r;
+    }
+    friend Real operator-(const Real& a, const Real& b) {
+        Real r; mpf_sub(r.val_, a.val_, b.val_); return r;
+    }
+    friend Real operator*(const Real& a, const Real& b) {
+        Real r; mpf_mul(r.val_, a.val_, b.val_); return r;
+    }
+    friend Real operator/(const Real& a, const Real& b) {
+        Real r; mpf_div(r.val_, a.val_, b.val_); return r;
+    }
+
+    Real operator-() const { Real r; mpf_neg(r.val_, val_); return r; }
+
+private:
+    mpf_t val_;
+};
+
 class Complex {
 public:
     Complex() {
@@ -72,6 +116,12 @@ public:
         mpf_sub(re_, ac, bd);
         mpf_add(im_, ad, bc);
         mpf_clear(ac); mpf_clear(bd); mpf_clear(ad); mpf_clear(bc);
+        return *this;
+    }
+
+    Complex& operator*=(const Real& o) {
+        mpf_mul(re_, re_, o.get());
+        mpf_mul(im_, im_, o.get());
         return *this;
     }
 
@@ -163,7 +213,44 @@ private:
     mpf_t im_;
 };
 
-// Multiply a real mpf scalar by a Complex value
+// Real * Complex and Complex * Real — 2 mpf_mul instead of 4
+inline Complex operator*(const Real& a, const Complex& b) {
+    Complex r;
+    mpf_mul(r.real(), a.get(), b.real());
+    mpf_mul(r.imag(), a.get(), b.imag());
+    return r;
+}
+
+inline Complex operator*(const Complex& a, const Real& b) {
+    return b * a;
+}
+
+inline Complex operator+(const Real& a, const Complex& b) {
+    Complex r;
+    mpf_add(r.real(), a.get(), b.real());
+    mpf_set(r.imag(), b.imag());
+    return r;
+}
+
+inline Complex operator+(const Complex& a, const Real& b) {
+    return b + a;
+}
+
+inline Complex operator-(const Real& a, const Complex& b) {
+    Complex r;
+    mpf_sub(r.real(), a.get(), b.real());
+    mpf_neg(r.imag(), b.imag());
+    return r;
+}
+
+inline Complex operator-(const Complex& a, const Real& b) {
+    Complex r;
+    mpf_sub(r.real(), a.real(), b.get());
+    mpf_set(r.imag(), a.imag());
+    return r;
+}
+
+// Multiply a raw mpf scalar by a Complex value (used in eighe)
 inline Complex scale_real(const mpf_t r, const Complex& z) {
     Complex out;
     mpf_mul(out.real(), r, z.real());
@@ -189,8 +276,10 @@ public:
     void run_scf(int maxiter);
     double get_energy() const;
     void get_density(double* D_out) const;
+    void get_JK(double* D_out) const;
     void get_X(double* X_out) const;
     int get_nao() const { return nao_; }
+    void compute_JK();
 
 private:
     int nao_;
@@ -199,9 +288,10 @@ private:
 
     std::vector<Complex> S_;
     std::vector<Complex> Hcore_;
-    std::vector<Complex> eri_;
+    std::vector<Real> eri_;
 
     std::vector<Complex> X_;
+    std::vector<Complex> JK_;
     std::vector<Complex> F_;
     std::vector<Complex> D_;
     Complex energy_;

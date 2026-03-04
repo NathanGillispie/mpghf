@@ -24,9 +24,7 @@ eri = mol.intor('int2e')
 
 solver = ghfmp.Solver(ovlp, h1e, eri)
 solver.set_density(np.asarray(guess_dm, dtype=np.complex128))
-dm = solver.get_density()
-energy = solver.run_scf(50)
 
-dm = solver.get_density()
+energy = solver.run_scf(1)
 
 print("Energy:", energy)

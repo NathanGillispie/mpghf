@@ -1,6 +1,176 @@
 #include "scf.hpp"
 #include <algorithm>
 
+SCFSolver::SCFSolver(int nao,
+                     const double* S,
+                     const double* Hcore,
+                     const double* eri)
+    : nao_(nao),
+      S_(nao * nao),
+      Hcore_(nao * nao),
+      eri_(nao * nao * nao * nao),
+      D_(4 * nao * nao),
+      F_(4 * nao * nao)
+{
+    for (int i = 0; i < nao * nao; i++)
+        S_[i].set_d(S[i]);
+    for (int i = 0; i < nao * nao; i++)
+        Hcore_[i].set_d(Hcore[i]);
+    for (int i = 0; i < nao * nao * nao * nao; i++)
+        eri_[i].set_d(eri[i]);  // Real, not Complex — no imaginary part allocated
+
+    compute_X();
+}
+
+SCFSolver::~SCFSolver() = default;
+
+void SCFSolver::run_scf(int maxiter) {
+    energy_.set_d(0.0);
+
+    // 1e core energy
+    int dim = 2 * nao_;
+    for (int i = 0; i < nao_; i++) {
+        Complex h = Hcore_[i * nao_ + i].conj();
+        energy_ += h * (D_[i * dim + i] + D_[dim * nao_ + nao_ + i * dim + i]);
+    }
+}
+
+double SCFSolver::get_energy() const {
+    return energy_.get_real_d();
+}
+
+// X_ = S^{-1/2} = U diag(1/sqrt(lambda)) U^H
+void SCFSolver::compute_X() {
+    int n = nao_;
+    std::vector<Complex> Scopy(n * n);
+    for (int i = 0; i < n * n; i++)
+        Scopy[i].copy_from(S_[i]);
+
+    std::vector<Complex> W(n);
+    std::vector<Complex> U(n * n);
+    eighe(n, Scopy.data(), W.data(), U.data());
+
+    // inv_sqrt_lam[k] = 1/sqrt(W[k])
+    std::vector<Complex> inv_sqrt_lam(n);
+    mpf_t tmp;
+    mpf_init(tmp);
+    for (int k = 0; k < n; k++) {
+        mpf_sqrt(tmp, W[k].real());
+        mpf_ui_div(tmp, 1, tmp);
+        inv_sqrt_lam[k].set_d(0.0);
+        mpf_set(inv_sqrt_lam[k].real(), tmp);
+    }
+    mpf_clear(tmp);
+
+    // X[i][j] = sum_k  U[i][k] * inv_sqrt_lam[k] * conj(U[j][k])
+    X_.resize(n * n);
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            X_[i*n+j].set_d(0.0);
+            for (int k = 0; k < n; k++) {
+                Complex term = U[i*n+k] * inv_sqrt_lam[k] * U[j*n+k].conj();
+                X_[i*n+j] += term;
+            }
+        }
+    }
+}
+
+void SCFSolver::compute_JK() {
+    int dim = 2*nao_;
+
+    JK_.resize(dim*dim);
+
+    const int AA = 0;
+    const int AB = nao_;
+    const int BA = dim*nao_;
+    const int BB = nao_ + dim*nao_;
+
+    Complex* __restrict Daa = D_.data() + AA;
+    Complex* __restrict Dab = D_.data() + AB;
+    Complex* __restrict Dba = D_.data() + BA;
+    Complex* __restrict Dbb = D_.data() + BB;
+
+    // Exchange
+    for (int m = 0; m < nao_; m++) {
+        for (int n = 0; n < nao_; n++) {
+            Real* __restrict eri_mn = eri_.data() + m * nao_*nao_*nao_ + n;
+
+            Complex tmp_aa;
+            Complex tmp_ab;
+            Complex tmp_bb;
+            for (int l = 0; l < nao_; l++) {
+                for (int s = 0; s < nao_; s++) {
+                    tmp_aa -= eri_mn[nao_*(nao_*s+l)]*Daa[l*dim+s];
+                    tmp_ab -= eri_mn[nao_*(nao_*s+l)]*Dab[l*dim+s];
+                    tmp_bb -= eri_mn[nao_*(nao_*s+l)]*Dbb[l*dim+s];
+                }
+            }
+
+            // JKxx -= np.einsum('ls,msln->mn',Dxx,eri)
+            JK_[AA + m*dim + n].copy_from(tmp_aa);
+            JK_[AB + m*dim + n].copy_from(tmp_ab);
+            JK_[BB + m*dim + n].copy_from(tmp_bb);
+
+            // JKba -= np.einsum('ls,msln->mn',Dab,eri).conj().T
+            JK_[BA + n*dim + m].copy_from(tmp_ab.conj());
+        }
+    }
+
+    // Coulomb
+    for (int m = 0; m < nao_; m++) {
+        for (int n = 0; n < nao_; n++) {
+            // get pointer to eri_ block offset by mu and nu.
+            Real* __restrict eri_mn = eri_.data() + (m * nao_ + n)*nao_*nao_;
+
+            Complex tmp;
+            for (int l = 0; l < nao_; l++) {
+                for (int s = 0; s < nao_; s++) {
+                    // Dsum = D_[:nao,:nao] + D_[nao:, nao:]
+                    tmp += eri_mn[l*nao_+s] * (Daa[l*dim+s] + Dbb[l*dim+s]);
+                }
+            }
+
+            // JKaa/JKbb += np.einsum('ls,mnls->mn',Daa+Dbb,eri)
+            JK_[AA + m*dim + n] += tmp;
+            JK_[BB + m*dim + n] += tmp;
+        }
+    }
+}
+
+/*** GETTERS AND SETTERS ***/
+
+void SCFSolver::set_density(const double* D_init) {
+    int dim = 2 * nao_;
+    for (int i = 0; i < dim * dim; i++) {
+        D_[i].set_d(D_init[2 * i], D_init[2 * i + 1]);
+    }
+}
+
+void SCFSolver::get_density(double* D_out) const {
+    int dim = 2 * nao_;
+    for (int i = 0; i < dim * dim; i++) {
+        D_out[2 * i]     = D_[i].get_real_d();
+        D_out[2 * i + 1] = D_[i].get_imag_d();
+    }
+}
+
+void SCFSolver::get_JK(double* JK_out) const {
+    int dim = 2 * nao_;
+    for (int i = 0; i < dim * dim; i++) {
+        JK_out[2 * i]     = JK_[i].get_real_d();
+        JK_out[2 * i + 1] = JK_[i].get_imag_d();
+    }
+}
+
+
+void SCFSolver::get_X(double* X_out) const {
+    int n2 = nao_ * nao_;
+    for (int i = 0; i < n2; i++) {
+        X_out[2 * i]     = X_[i].get_real_d();
+        X_out[2 * i + 1] = X_[i].get_imag_d();
+    }
+}
+
 void eighe(int n, Complex* A, Complex* W, Complex* V) {
     for (int i = 0; i < n * n; i++)
         V[i].set_d(0.0);
@@ -121,98 +291,3 @@ void eighe(int n, Complex* A, Complex* W, Complex* V) {
     mpf_clear(off_norm); mpf_clear(threshold);
 }
 
-// X_ = S^{-1/2} = U diag(1/sqrt(lambda)) U^H
-void SCFSolver::compute_X() {
-    int n = nao_;
-    std::vector<Complex> Scopy(n * n);
-    for (int i = 0; i < n * n; i++)
-        Scopy[i].copy_from(S_[i]);
-
-    std::vector<Complex> W(n);
-    std::vector<Complex> U(n * n);
-    eighe(n, Scopy.data(), W.data(), U.data());
-
-    // inv_sqrt_lam[k] = 1/sqrt(W[k])
-    std::vector<Complex> inv_sqrt_lam(n);
-    mpf_t tmp;
-    mpf_init(tmp);
-    for (int k = 0; k < n; k++) {
-        mpf_sqrt(tmp, W[k].real());
-        mpf_ui_div(tmp, 1, tmp);
-        inv_sqrt_lam[k].set_d(0.0);
-        mpf_set(inv_sqrt_lam[k].real(), tmp);
-    }
-    mpf_clear(tmp);
-
-    // X[i][j] = sum_k  U[i][k] * inv_sqrt_lam[k] * conj(U[j][k])
-    X_.resize(n * n);
-    for (int i = 0; i < n; i++) {
-        for (int j = 0; j < n; j++) {
-            X_[i*n+j].set_d(0.0);
-            for (int k = 0; k < n; k++) {
-                Complex term = U[i*n+k] * inv_sqrt_lam[k] * U[j*n+k].conj();
-                X_[i*n+j] += term;
-            }
-        }
-    }
-}
-
-SCFSolver::SCFSolver(int nao,
-                     const double* S,
-                     const double* Hcore,
-                     const double* eri)
-    : nao_(nao),
-      S_(nao * nao),
-      Hcore_(nao * nao),
-      eri_(nao * nao * nao * nao),
-      D_(4 * nao * nao),
-      F_(4 * nao * nao)
-{
-    for (int i = 0; i < nao * nao; i++)
-        S_[i].set_d(S[i]);
-    for (int i = 0; i < nao * nao; i++)
-        Hcore_[i].set_d(Hcore[i]);
-    for (int i = 0; i < nao * nao * nao * nao; i++)
-        eri_[i].set_d(eri[i]);
-
-    compute_X();
-}
-
-SCFSolver::~SCFSolver() = default;
-
-void SCFSolver::set_density(const double* D_init) {
-    int dim = 2 * nao_;
-    for (int i = 0; i < dim * dim; i++) {
-        D_[i].set_d(D_init[2 * i], D_init[2 * i + 1]);
-    }
-}
-
-void SCFSolver::run_scf(int maxiter) {
-    energy_.set_d(0.0);
-
-    int dim = 2 * nao_;
-    for (int i = 0; i < nao_; i++) {
-        Complex tmp = Hcore_[i * nao_ + i] * D_[i * dim + i];
-        energy_ += tmp;
-    }
-}
-
-double SCFSolver::get_energy() const {
-    return energy_.get_real_d();
-}
-
-void SCFSolver::get_density(double* D_out) const {
-    int dim = 2 * nao_;
-    for (int i = 0; i < dim * dim; i++) {
-        D_out[2 * i]     = D_[i].get_real_d();
-        D_out[2 * i + 1] = D_[i].get_imag_d();
-    }
-}
-
-void SCFSolver::get_X(double* X_out) const {
-    int n2 = nao_ * nao_;
-    for (int i = 0; i < n2; i++) {
-        X_out[2 * i]     = X_[i].get_real_d();
-        X_out[2 * i + 1] = X_[i].get_imag_d();
-    }
-}
