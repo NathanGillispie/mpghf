@@ -1,0 +1,20 @@
+PYTHON_CONFIG = python3-config
+CXX = g++
+CXXFLAGS = -O2 -fPIC -std=c++17 -I/dnfs/nwgllspe/miniconda3/envs/bohr/include
+GMP_LIB = -lgmp
+
+INCLUDES = $(shell $(PYTHON_CONFIG) --includes)
+LDFLAGS = $(shell $(PYTHON_CONFIG) --ldflags)
+
+NUMPY_INCLUDE = $(shell python3 -c "import numpy; print(numpy.get_include())")
+
+all:
+	$(CXX) $(CXXFLAGS) \
+	    -I$(NUMPY_INCLUDE) \
+	    $(INCLUDES) \
+	    -shared binding.cpp scf.cpp \
+	    -o ghfmp$(shell $(PYTHON_CONFIG) --extension-suffix) \
+	    $(LDFLAGS) $(GMP_LIB)
+
+clean:
+	rm -f *.so

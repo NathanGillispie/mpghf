@@ -1,0 +1,145 @@
+#define PY_SSIZE_T_CLEAN
+#include <Python.h>
+#include <numpy/arrayobject.h>
+#include "scf.hpp"
+
+typedef struct {
+    PyObject_HEAD
+    SCFSolver* solver;
+} PySCFObject;
+
+static int PySCF_init(PySCFObject* self, PyObject* args, PyObject* kwds) {
+    PyObject *S_obj, *H_obj, *eri_obj;
+
+    if (!PyArg_ParseTuple(args, "OOO", &S_obj, &H_obj, &eri_obj))
+        return -1;
+
+    delete self->solver;
+    self->solver = nullptr;
+
+    PyArrayObject* S_arr =
+        (PyArrayObject*) PyArray_FROM_OTF(S_obj, NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
+    if (!S_arr) return -1;
+
+    PyArrayObject* H_arr =
+        (PyArrayObject*) PyArray_FROM_OTF(H_obj, NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
+    if (!H_arr) { Py_DECREF(S_arr); return -1; }
+
+    PyArrayObject* eri_arr =
+        (PyArrayObject*) PyArray_FROM_OTF(eri_obj, NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
+    if (!eri_arr) { Py_DECREF(S_arr); Py_DECREF(H_arr); return -1; }
+
+    int nao = PyArray_DIM(S_arr, 0);
+
+    mpf_set_default_prec(256);
+    self->solver = new SCFSolver(
+        nao,
+        (double*) PyArray_DATA(S_arr),
+        (double*) PyArray_DATA(H_arr),
+        (double*) PyArray_DATA(eri_arr)
+    );
+
+    Py_DECREF(S_arr);
+    Py_DECREF(H_arr);
+    Py_DECREF(eri_arr);
+
+    return 0;
+}
+
+static PyObject* PySCF_set_density(PySCFObject* self, PyObject* args) {
+    PyObject* D_obj;
+
+    if (!PyArg_ParseTuple(args, "O", &D_obj))
+        return NULL;
+
+    PyArrayObject* D_arr =
+        (PyArrayObject*) PyArray_FROM_OTF(D_obj, NPY_DOUBLE, NPY_ARRAY_IN_ARRAY);
+
+    self->solver->set_density((double*) PyArray_DATA(D_arr));
+
+    Py_RETURN_NONE;
+}
+
+static PyObject* PySCF_run(PySCFObject* self, PyObject* args) {
+    int maxiter = 50;
+    PyArg_ParseTuple(args, "|i", &maxiter);
+
+    self->solver->run_scf(maxiter);
+
+    return PyFloat_FromDouble(self->solver->get_energy());
+}
+
+static PyObject* PySCF_get_density(PySCFObject* self, PyObject* Py_UNUSED(ignored)) {
+    if (!self->solver) {
+        PyErr_SetString(PyExc_RuntimeError, "Solver not initialized.");
+        return NULL;
+    }
+
+    int nao = self->solver->get_nao();
+
+    npy_intp dims[2] = {nao, nao};
+
+    PyObject* array_obj = PyArray_SimpleNew(2, dims, NPY_DOUBLE);
+    if (!array_obj)
+        return NULL;
+
+    PyArrayObject* array = (PyArrayObject*)array_obj;
+
+    double* data = (double*)PyArray_DATA(array);
+
+    self->solver->get_density(data);
+
+    return array_obj;
+}
+
+static PyMethodDef PySCF_methods[] = {
+    {"set_density", (PyCFunction)PySCF_set_density, METH_VARARGS, NULL},
+    {"get_density", (PyCFunction)PySCF_get_density, METH_NOARGS, NULL},
+    {"run_scf", (PyCFunction)PySCF_run, METH_VARARGS, NULL},
+    {NULL}
+};
+
+static void PySCF_dealloc(PySCFObject* self) {
+    if (self->solver) {
+        delete self->solver;
+        self->solver = nullptr;
+    }
+    Py_TYPE(self)->tp_free((PyObject*)self);
+}
+
+static PyTypeObject PySCFType = {
+    PyVarObject_HEAD_INIT(NULL, 0)
+};
+
+static PyModuleDef module = {
+    PyModuleDef_HEAD_INIT,
+    "ghfmp",
+    NULL,
+    -1,
+    NULL
+};
+
+PyMODINIT_FUNC PyInit_ghfmp(void) {
+    import_array();
+
+    PySCFType.tp_name = "ghfmp.Solver";
+    PySCFType.tp_basicsize = sizeof(PySCFObject);
+    PySCFType.tp_itemsize = 0;
+    PySCFType.tp_flags = Py_TPFLAGS_DEFAULT;
+    PySCFType.tp_new = PyType_GenericNew;
+    PySCFType.tp_init = (initproc)PySCF_init;
+    PySCFType.tp_dealloc = (destructor)PySCF_dealloc;
+    PySCFType.tp_methods = PySCF_methods;
+
+    if (PyType_Ready(&PySCFType) < 0)
+        return NULL;
+
+    PyObject* m = PyModule_Create(&module);
+    if (!m)
+        return NULL;
+
+    Py_INCREF(&PySCFType);
+    PyModule_AddObject(m, "Solver", (PyObject*)&PySCFType);
+
+    return m;
+}
