@@ -139,6 +139,29 @@ static PyObject* PySCF_get_JK(PySCFObject* self, PyObject* Py_UNUSED(ignored)) {
     return array_obj;
 }
 
+static PyObject* PySCF_get_F(PySCFObject* self, PyObject* Py_UNUSED(ignored)) {
+    if (!self->solver) {
+        PyErr_SetString(PyExc_RuntimeError, "Solver not initialized.");
+        return NULL;
+    }
+
+    int nao = self->solver->get_nao();
+    npy_intp dim = 2 * nao;
+    npy_intp dims[2] = {dim, dim};
+
+    PyObject* array_obj = PyArray_SimpleNew(2, dims, NPY_COMPLEX128);
+    if (!array_obj)
+        return NULL;
+
+    PyArrayObject* array = (PyArrayObject*)array_obj;
+    double* data = (double*)PyArray_DATA(array);
+
+    self->solver->get_F(data);
+
+    return array_obj;
+}
+
+
 static PyObject* PySCF_compute_JK(PySCFObject* self, PyObject* Py_UNUSED(ignored)) {
     if (!self->solver) {
         PyErr_SetString(PyExc_RuntimeError, "Solver not initialized.");
@@ -148,12 +171,24 @@ static PyObject* PySCF_compute_JK(PySCFObject* self, PyObject* Py_UNUSED(ignored
     Py_RETURN_NONE;
 }
 
+static PyObject* PySCF_compute_F(PySCFObject* self, PyObject* Py_UNUSED(ignored)) {
+    if (!self->solver) {
+        PyErr_SetString(PyExc_RuntimeError, "Solver not initialized.");
+        return NULL;
+    }
+    self->solver->compute_F();
+    Py_RETURN_NONE;
+}
+
+
 static PyMethodDef PySCF_methods[] = {
     {"set_density",  (PyCFunction)PySCF_set_density, METH_VARARGS, NULL},
     {"get_density",  (PyCFunction)PySCF_get_density, METH_NOARGS,  NULL},
     {"get_X",        (PyCFunction)PySCF_get_X,       METH_NOARGS,  NULL},
     {"get_JK",       (PyCFunction)PySCF_get_JK,      METH_NOARGS,  NULL},
+    {"get_F",        (PyCFunction)PySCF_get_F,       METH_NOARGS,  NULL},
     {"compute_JK",   (PyCFunction)PySCF_compute_JK,  METH_NOARGS,  NULL},
+    {"compute_F",    (PyCFunction)PySCF_compute_F,   METH_NOARGS,  NULL},
     {"run_scf",      (PyCFunction)PySCF_run,         METH_VARARGS, NULL},
     {NULL}
 };

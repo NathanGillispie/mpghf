@@ -12,7 +12,9 @@ SCFSolver::SCFSolver(int nao, int nelec,
       Hcore_(4 * nao * nao),
       eri_(nao * nao * nao * nao),
       D_(4 * nao * nao),
-      F_(4 * nao * nao)
+      F_(4 * nao * nao),
+      X_(nao * nao),
+      X2_(4 * nao * nao)
 {
     for (int i = 0; i < nao * nao; i++)
         S_[i].set_d(S[i]);
@@ -31,10 +33,9 @@ SCFSolver::SCFSolver(int nao, int nelec,
 SCFSolver::~SCFSolver() = default;
 
 void SCFSolver::compute_F() {
-    int dim = 2*nao_;
+    const int dim = 2*nao_;
 
     std::vector<Complex> F_tmp(dim * dim);
-    F_.resize(dim*dim);
 
     for (int i = 0; i < dim*dim; i++) {
         F_[i].copy_from(JK_[i]);
@@ -65,31 +66,28 @@ void SCFSolver::compute_F() {
 
 void SCFSolver::compute_energy() {
     energy_.set_d(0.0);
+
     const int dim = 2*nao_;
 
-    const int AA = 0;
-    const int BB = nao_ + dim*nao_;
+    Complex half;
+    half.set_d(0.5);
 
-    Complex* __restrict Daa = D_.data() + AA;
-    Complex* __restrict Dbb = D_.data() + BB;
-
-    Real half(.5);
-
-    // 1e core energy
-    for (int mu = 0; mu < nao_; mu++) {
-        for (int nu = 0; nu < nao_; nu++) {
-            Complex h = Hcore_[nu*nao_ + mu].conj();
-            energy_ += h * (Daa[mu*dim + nu] + Dbb[mu*dim + nu]);
-        }
-    }
-
+    // 2e jk energy
     for (int mu = 0; mu < dim; mu++) {
         for (int nu = 0; nu < dim; nu++) {
             energy_ += half * (JK_[nu*dim+mu]*D_[mu*dim+nu]);
         }
     }
 
-    gmp_printf("Computed energy as %.*Ff\n",
+    // 1e core energy
+    for (int mu = 0; mu < dim; mu++) {
+        for (int nu = 0; nu < dim; nu++) {
+            Complex h = Hcore_[nu*dim + mu].conj();
+            energy_ += h * D_[mu*dim + nu];
+        }
+    }
+
+    gmp_printf("    Etot: %.*Ff\n",
                (int)(mpf_get_default_prec() * 0.30103), energy_.real());
 }
 
@@ -175,7 +173,6 @@ void SCFSolver::compute_X() {
     mpf_clear(tmp);
 
     // X[i][j] = sum_k  U[i][k] * inv_sqrt_lam[k] * conj(U[j][k])
-    X_.resize(n * n);
     for (int i = 0; i < n; i++) {
         for (int j = 0; j < n; j++) {
             X_[i*n+j].set_d(0.0);
@@ -186,7 +183,6 @@ void SCFSolver::compute_X() {
         }
     }
 
-    X2_.resize(4*n*n);
     for (int i = 0; i < n; i++) {
         for (int j = 0; j < n; j++) {
             X2_[2*n*i+j].copy_from(X_[i*n+j]);
@@ -288,6 +284,14 @@ void SCFSolver::get_X(double* X_out) const {
     for (int i = 0; i < n2; i++) {
         X_out[2 * i]     = X_[i].get_real_d();
         X_out[2 * i + 1] = X_[i].get_imag_d();
+    }
+}
+
+void SCFSolver::get_F(double* F_out) const {
+    int n2 = 4 * nao_ * nao_;
+    for (int i = 0; i < n2; i++) {
+        F_out[2 * i]     = F_[i].get_real_d();
+        F_out[2 * i + 1] = F_[i].get_imag_d();
     }
 }
 

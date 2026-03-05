@@ -13,7 +13,7 @@ mol = pyscf.gto.M(
 )
 
 mf = pyscf.scf.GHF(mol).run(init_guess='atom')
-print(f'pyscf E= {mf.e_tot:.15f}', flush=True)
+print(f'pyscf E= {mf.energy_elec()[0]:.15f}', flush=True)
 
 guess_dm = mf.make_rdm1()
 nao = mol.nao
@@ -26,6 +26,6 @@ eri = mol.intor('int2e')
 solver = ghfmp.Solver(nelec, ovlp, h1e, eri)
 solver.set_density(np.asarray(guess_dm, dtype=np.complex128))
 
-energy = solver.run_scf(10)
+energy = solver.run_scf(30)
 
 print("Energy:", energy)
