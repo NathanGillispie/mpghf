@@ -66,31 +66,28 @@ void SCFSolver::compute_F() {
 
 void SCFSolver::compute_energy() {
     energy_.set_d(0.0);
+
     const int dim = 2*nao_;
 
-    const int AA = 0;
-    const int BB = nao_ + dim*nao_;
+    Complex half;
+    half.set_d(0.5);
 
-    Complex* __restrict Daa = D_.data() + AA;
-    Complex* __restrict Dbb = D_.data() + BB;
-
-    Real half(.5);
-
-    // 1e core energy
-    for (int mu = 0; mu < nao_; mu++) {
-        for (int nu = 0; nu < nao_; nu++) {
-            Complex h = Hcore_[nu*nao_ + mu].conj();
-            energy_ += h * (Daa[mu*dim + nu] + Dbb[mu*dim + nu]);
-        }
-    }
-
+    // 2e jk energy
     for (int mu = 0; mu < dim; mu++) {
         for (int nu = 0; nu < dim; nu++) {
             energy_ += half * (JK_[nu*dim+mu]*D_[mu*dim+nu]);
         }
     }
 
-    gmp_printf("Computed energy as %.*Ff\n",
+    // 1e core energy
+    for (int mu = 0; mu < dim; mu++) {
+        for (int nu = 0; nu < dim; nu++) {
+            Complex h = Hcore_[nu*dim + mu].conj();
+            energy_ += h * D_[mu*dim + nu];
+        }
+    }
+
+    gmp_printf("    Etot: %.*Ff\n",
                (int)(mpf_get_default_prec() * 0.30103), energy_.real());
 }
 
@@ -105,7 +102,7 @@ void SCFSolver::run_scf(int maxiter) {
     int iter = 0;
     while (++iter) {
         if (iter >= maxiter) {
-            // throw std::runtime_error("SCF did not converge");
+            throw std::runtime_error("SCF did not converge");
             return;
         }
 

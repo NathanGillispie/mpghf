@@ -13,7 +13,7 @@ mol = pyscf.gto.M(
 )
 
 mf = pyscf.scf.GHF(mol).run(init_guess='atom')
-print(f'pyscf E= {mf.e_tot:.15f}', flush=True)
+print(f'pyscf E= {mf.energy_elec()[0]:.15f}', flush=True)
 
 guess_dm = mf.make_rdm1()
 nao = mol.nao
