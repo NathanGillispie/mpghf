@@ -1,12 +1,7 @@
-#ifndef SCF_HPP
-#define SCF_HPP
+#ifndef TYPES_HPP
+#define TYPES_HPP
 
-#include <vector>
-#include <stdexcept>
-#include <csignal>
 #include <gmp.h>
-
-extern volatile sig_atomic_t g_interrupt;
 
 class Complex;
 
@@ -264,58 +259,11 @@ inline Complex operator-(const Complex& a, const Real& b) {
     return r;
 }
 
-// Multiply a raw mpf scalar by a Complex value (used in eighe)
 inline Complex scale_real(const mpf_t r, const Complex& z) {
     Complex out;
     mpf_mul(out.real(), r, z.real());
     mpf_mul(out.imag(), r, z.imag());
     return out;
 }
-
-// Hermitian eigenvalue decomposition via cyclic Jacobi rotations.
-// A (n×n Hermitian) is destroyed. W[0..n-1] receives eigenvalues in
-// ascending order. V[n×n] receives the corresponding eigenvectors as columns.
-void eighe(int n, Complex* A, Complex* W, Complex* V);
-
-class SCFSolver {
-public:
-    SCFSolver(int nao, int nelec,
-              const double* S,
-              const double* Hcore,
-              const double* eri,
-              double conv_tol = 1e-12);
-
-    ~SCFSolver();
-
-    void set_density(const double* D_init);
-    void run_scf(int maxiter);
-    double get_energy() const;
-    void get_density(double* D_out) const;
-    void get_JK(double* D_out) const;
-    void get_X(double* X_out) const;
-    void get_F(double* F_out) const;
-    int get_nao() const { return nao_; }
-    void compute_JK();
-    void compute_F();
-
-private:
-    const int nao_;
-    const int nelec_;
-    Real conv_tol_;
-    Complex energy_;
-
-    void compute_X();
-    void compute_energy();
-
-    std::vector<Complex> S_;
-    std::vector<Complex> Hcore_;
-    std::vector<Real> eri_;
-
-    std::vector<Complex> X_;
-    std::vector<Complex> X2_;
-    std::vector<Complex> JK_;
-    std::vector<Complex> F_;
-    std::vector<Complex> D_;
-};
 
 #endif

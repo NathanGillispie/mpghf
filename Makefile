@@ -8,11 +8,15 @@ LDFLAGS = $(shell $(PYTHON_CONFIG) --ldflags)
 
 NUMPY_INCLUDE = $(shell python3 -c "import numpy; print(numpy.get_include())")
 
+SRCDIR = src
+SOURCES = $(SRCDIR)/binding.cpp $(SRCDIR)/scf.cpp $(SRCDIR)/eighe.cpp
+
 all:
 	$(CXX) $(CXXFLAGS) \
+	    -I$(SRCDIR) \
 	    -I$(NUMPY_INCLUDE) \
 	    $(INCLUDES) \
-	    -shared binding.cpp scf.cpp \
+	    -shared $(SOURCES) \
 	    -o ghfmp$(shell $(PYTHON_CONFIG) --extension-suffix) \
 	    $(LDFLAGS) $(GMP_LIB)
 

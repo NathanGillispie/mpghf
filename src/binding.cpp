@@ -2,7 +2,9 @@
 #include <Python.h>
 #include <numpy/arrayobject.h>
 #include "scf.hpp"
+#include "eighe.hpp"
 #include <csignal>
+#include <stdexcept>
 
 #define MPF_PRECISION 256
 

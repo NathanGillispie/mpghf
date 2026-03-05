@@ -1,9 +1,27 @@
-# Arbitrary-Precision GHF
+# Multiple-Precision GHF
 
-This project should provide a wrapper to PySCF (to get the initial guess and integrals)
-then run an arbitrary precision calculation to determine the SCF solution at any number of
-digits accuracy.
+This project provides a way to run multiple precision calculations (default is 256bit)
+for the generalized Hartree-Fock procedure.
 
-The main interface should be the mole object. This project will take it and convert
-all necessary integrals to GMP versions. It will then run the SCF itself performing
-all diagonalizations here.
+The main interface is the SCFSolver class written in CPython (C++). See `main.py`
+for how it is used. In it you will find an example calculation. You pass in the integrals
+and some more info and they are converted to GMP versions and used in the SCF procedure.
+
+## Requirements
+ - PySCF
+ - C++ compiler with c++17 support
+ - OpenMP
+ - GMP
+ - pytest (optional)
+
+## Building + Testing
+
+Build the project by running `make` in the root directory.
+
+Tests can be run with `pytest`. They include tests for the custom eigenvalue solver,
+building of the fock matrix, eri tensor contractions, etc.
+
+## TODO
+ - [ ] DIIS
+ - [ ] Add nuclear repulsion to energy
+
