@@ -205,12 +205,81 @@ static PyTypeObject PySCFType = {
     PyVarObject_HEAD_INIT(NULL, 0)
 };
 
+static PyObject* py_eighe(PyObject* self, PyObject* args, PyObject* kwds) {
+    PyObject* A_obj;
+    int precision = 256;
+    static const char* kwlist[] = {"A", "precision", NULL};
+
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "O|i",
+                                     const_cast<char**>(kwlist),
+                                     &A_obj, &precision))
+        return NULL;
+
+    PyArrayObject* A_arr = (PyArrayObject*)PyArray_FROM_OTF(
+        A_obj, NPY_COMPLEX128, NPY_ARRAY_IN_ARRAY);
+    if (!A_arr) return NULL;
+
+    if (PyArray_NDIM(A_arr) != 2 ||
+        PyArray_DIM(A_arr, 0) != PyArray_DIM(A_arr, 1)) {
+        Py_DECREF(A_arr);
+        PyErr_SetString(PyExc_ValueError, "A must be a square 2-D array");
+        return NULL;
+    }
+
+    int n = (int)PyArray_DIM(A_arr, 0);
+    const double* data = (const double*)PyArray_DATA(A_arr);
+
+    mpf_set_default_prec(precision);
+
+    std::vector<Complex> Am(n * n);
+    for (int i = 0; i < n * n; i++)
+        Am[i].set_d(data[2 * i], data[2 * i + 1]);
+
+    std::vector<Complex> W(n);
+    std::vector<Complex> V(n * n);
+
+    eighe(n, Am.data(), W.data(), V.data());
+
+    Py_DECREF(A_arr);
+
+    npy_intp wdim = n;
+    PyObject* W_obj = PyArray_SimpleNew(1, &wdim, NPY_COMPLEX128);
+    if (!W_obj) return NULL;
+    double* wout = (double*)PyArray_DATA((PyArrayObject*)W_obj);
+    for (int i = 0; i < n; i++) {
+        wout[2 * i]     = W[i].get_real_d();
+        wout[2 * i + 1] = W[i].get_imag_d();
+    }
+
+    npy_intp vdims[2] = {n, n};
+    PyObject* V_obj = PyArray_SimpleNew(2, vdims, NPY_COMPLEX128);
+    if (!V_obj) { Py_DECREF(W_obj); return NULL; }
+    double* vout = (double*)PyArray_DATA((PyArrayObject*)V_obj);
+    for (int i = 0; i < n * n; i++) {
+        vout[2 * i]     = V[i].get_real_d();
+        vout[2 * i + 1] = V[i].get_imag_d();
+    }
+
+    return Py_BuildValue("(NN)", W_obj, V_obj);
+}
+
+static PyMethodDef module_methods[] = {
+    {"eighe", (PyCFunction)py_eighe, METH_VARARGS | METH_KEYWORDS,
+     "Hermitian eigendecomposition via arbitrary-precision Jacobi.\n\n"
+     "Parameters\n"
+     "----------\n"
+     "A : ndarray (n, n), complex128 — Hermitian matrix\n"
+     "precision : int, optional — GMP bit precision (default 128)\n\n"
+     "Returns (eigenvalues, eigenvectors) sorted ascending."},
+    {NULL}
+};
+
 static PyModuleDef module = {
     PyModuleDef_HEAD_INIT,
     "ghfmp",
     NULL,
     -1,
-    NULL
+    module_methods
 };
 
 PyMODINIT_FUNC PyInit_ghfmp(void) {
