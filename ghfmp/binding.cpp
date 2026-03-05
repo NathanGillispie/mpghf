@@ -3,7 +3,7 @@
 #include <numpy/arrayobject.h>
 #include "scf.hpp"
 
-#define MPF_PRECISION 128
+#define MPF_PRECISION 256
 
 typedef struct {
     PyObject_HEAD
@@ -13,8 +13,12 @@ typedef struct {
 static int PySCF_init(PySCFObject* self, PyObject* args, PyObject* kwds) {
     int nelec;
     PyObject *S_obj, *H_obj, *eri_obj;
+    double conv_tol = 1e-12;
+    static const char* kwlist[] = {"nelec", "S", "Hcore", "eri", "conv_tol", NULL};
 
-    if (!PyArg_ParseTuple(args, "iOOO", &nelec, &S_obj, &H_obj, &eri_obj))
+    if (!PyArg_ParseTupleAndKeywords(args, kwds, "iOOO|d",
+                                     const_cast<char**>(kwlist),
+                                     &nelec, &S_obj, &H_obj, &eri_obj, &conv_tol))
         return -1;
 
     delete self->solver;
@@ -39,7 +43,8 @@ static int PySCF_init(PySCFObject* self, PyObject* args, PyObject* kwds) {
         nao, nelec,
         (double*) PyArray_DATA(S_arr),
         (double*) PyArray_DATA(H_arr),
-        (double*) PyArray_DATA(eri_arr)
+        (double*) PyArray_DATA(eri_arr),
+        conv_tol
     );
 
     Py_DECREF(S_arr);

@@ -8,7 +8,7 @@ from scipy.linalg import block_diag
 
 mol = pyscf.gto.M(
     atom="O 0 0 0; O 0 0 1.2",
-    basis="6-31g",
+    basis="cc-pvdz",
     symmetry=True,
     verbose=0
 )
@@ -29,9 +29,9 @@ print(f'pyscf Etot= {e_core:.15f}   Ejk= {e_2el:.15f}', flush=True)
 nao = mol.nao
 nelec = mol.nelec[0] + mol.nelec[1]
 
-solver = ghfmp.Solver(nelec, ovlp, h1e, eri)
+solver = ghfmp.Solver(nelec, ovlp, h1e, eri, conv_tol=1e-20)
 solver.set_density(np.asarray(dm, dtype=np.complex128))
 
-energy = solver.run_scf(30)
+energy = solver.run_scf(100)
 
 print("Energy:", energy)

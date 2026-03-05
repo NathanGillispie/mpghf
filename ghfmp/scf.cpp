@@ -11,9 +11,11 @@
 SCFSolver::SCFSolver(int nao, int nelec,
                      const double* S,
                      const double* Hcore,
-                     const double* eri)
+                     const double* eri,
+                     double conv_tol)
     : nao_(nao),
       nelec_(nelec),
+      conv_tol_(conv_tol),
       S_(nao * nao),
       Hcore_(4 * nao * nao),
       eri_(nao * nao * nao * nao),
@@ -177,7 +179,7 @@ void SCFSolver::run_scf(int maxiter) {
         e_diff -= energy_last;
         e_diff = e_diff.abs();
 
-        if (e_diff < Real(1e-12)) break;
+        if (e_diff < conv_tol_) break;
     }
 
 

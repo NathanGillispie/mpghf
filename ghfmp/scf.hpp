@@ -279,7 +279,8 @@ public:
     SCFSolver(int nao, int nelec,
               const double* S,
               const double* Hcore,
-              const double* eri);
+              const double* eri,
+              double conv_tol = 1e-12);
 
     ~SCFSolver();
 
@@ -297,6 +298,7 @@ public:
 private:
     const int nao_;
     const int nelec_;
+    Real conv_tol_;
     Complex energy_;
 
     void compute_X();
