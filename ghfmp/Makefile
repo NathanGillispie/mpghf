@@ -1,7 +1,7 @@
 PYTHON_CONFIG = python3-config
 CXX = g++
-CXXFLAGS = -O2 -fPIC -std=c++17 -I/dnfs/nwgllspe/miniconda3/envs/bohr/include
-GMP_LIB = -lgmp
+CXXFLAGS = -O2 -fPIC -std=c++17 -fopenmp -I/dnfs/nwgllspe/miniconda3/envs/bohr/include
+GMP_LIB = -lgmp -lgomp
 
 INCLUDES = $(shell $(PYTHON_CONFIG) --includes)
 LDFLAGS = $(shell $(PYTHON_CONFIG) --ldflags)

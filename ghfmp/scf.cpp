@@ -196,63 +196,64 @@ void SCFSolver::compute_X() {
 }
 
 void SCFSolver::compute_JK() {
-    int dim = 2*nao_;
+    const int nao = nao_;
+    const int dim = 2 * nao;
+    const int nao2 = nao * nao;
+    const int nao3 = nao * nao2;
 
-    JK_.resize(dim*dim);
+    JK_.resize(dim * dim);
 
     const int AA = 0;
-    const int AB = nao_;
-    const int BA = dim*nao_;
-    const int BB = nao_ + dim*nao_;
+    const int AB = nao;
+    const int BA = dim * nao;
+    const int BB = nao + dim * nao;
 
-    Complex* __restrict Daa = D_.data() + AA;
-    Complex* __restrict Dab = D_.data() + AB;
-    Complex* __restrict Dba = D_.data() + BA;
-    Complex* __restrict Dbb = D_.data() + BB;
+    const Complex* __restrict Daa = D_.data() + AA;
+    const Complex* __restrict Dab = D_.data() + AB;
+    const Complex* __restrict Dbb = D_.data() + BB;
 
-    // Exchange
-    for (int m = 0; m < nao_; m++) {
-        for (int n = 0; n < nao_; n++) {
-            Real* __restrict eri_mn = eri_.data() + m * nao_*nao_*nao_ + n;
-
-            Complex tmp_aa;
-            Complex tmp_ab;
-            Complex tmp_bb;
-            for (int l = 0; l < nao_; l++) {
-                for (int s = 0; s < nao_; s++) {
-                    tmp_aa -= eri_mn[nao_*(nao_*s+l)]*Daa[l*dim+s];
-                    tmp_ab -= eri_mn[nao_*(nao_*s+l)]*Dab[l*dim+s];
-                    tmp_bb -= eri_mn[nao_*(nao_*s+l)]*Dbb[l*dim+s];
-                }
-            }
-
-            // JKxx -= np.einsum('ls,msln->mn',Dxx,eri)
-            JK_[AA + m*dim + n].copy_from(tmp_aa);
-            JK_[AB + m*dim + n].copy_from(tmp_ab);
-            JK_[BB + m*dim + n].copy_from(tmp_bb);
-
-            // JKba -= np.einsum('ls,msln->mn',Dab,eri).conj().T
-            JK_[BA + n*dim + m].copy_from(tmp_ab.conj());
+    // Precompute Daa + Dbb into contiguous nao × nao buffer
+    std::vector<Complex> Dsum(nao2);
+    for (int l = 0; l < nao; l++) {
+        for (int s = 0; s < nao; s++) {
+            Dsum[l * nao + s].copy_from(Daa[l * dim + s]);
+            Dsum[l * nao + s] += Dbb[l * dim + s];
         }
     }
 
-    // Coulomb
-    for (int m = 0; m < nao_; m++) {
-        for (int n = 0; n < nao_; n++) {
-            // get pointer to eri_ block offset by mu and nu.
-            Real* __restrict eri_mn = eri_.data() + (m * nao_ + n)*nao_*nao_;
+    #pragma omp parallel for collapse(2) schedule(static)
+    for (int m = 0; m < nao; m++) {
+        for (int n = 0; n < nao; n++) {
+            // --- Exchange: contract eri(m,s,l,n) with D(l,s) ---
+            const Real* __restrict eri_exch = eri_.data() + m * nao3 + n;
 
-            Complex tmp;
-            for (int l = 0; l < nao_; l++) {
-                for (int s = 0; s < nao_; s++) {
-                    // Dsum = D_[:nao,:nao] + D_[nao:, nao:]
-                    tmp += eri_mn[l*nao_+s] * (Daa[l*dim+s] + Dbb[l*dim+s]);
+            Complex tmp_aa, tmp_ab, tmp_bb;
+            for (int l = 0; l < nao; l++) {
+                for (int s = 0; s < nao; s++) {
+                    const Real& g = eri_exch[nao * (nao * s + l)];
+                    tmp_aa -= g * Daa[l * dim + s];
+                    tmp_ab -= g * Dab[l * dim + s];
+                    tmp_bb -= g * Dbb[l * dim + s];
                 }
             }
 
-            // JKaa/JKbb += np.einsum('ls,mnls->mn',Daa+Dbb,eri)
-            JK_[AA + m*dim + n] += tmp;
-            JK_[BB + m*dim + n] += tmp;
+            JK_[AA + m * dim + n].copy_from(tmp_aa);
+            JK_[AB + m * dim + n].copy_from(tmp_ab);
+            JK_[BB + m * dim + n].copy_from(tmp_bb);
+            JK_[BA + n * dim + m].copy_from(tmp_ab.conj());
+
+            // --- Coulomb: contract eri(m,n,l,s) with (Daa+Dbb)(l,s) ---
+            const Real* __restrict eri_coul = eri_.data() + (m * nao + n) * nao2;
+
+            Complex tmp_j;
+            for (int l = 0; l < nao; l++) {
+                for (int s = 0; s < nao; s++) {
+                    tmp_j += eri_coul[l * nao + s] * Dsum[l * nao + s];
+                }
+            }
+
+            JK_[AA + m * dim + n] += tmp_j;
+            JK_[BB + m * dim + n] += tmp_j;
         }
     }
 }
