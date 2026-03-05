@@ -2,8 +2,17 @@
 #include <Python.h>
 #include <numpy/arrayobject.h>
 #include "scf.hpp"
+#include <csignal>
 
 #define MPF_PRECISION 256
+
+static void sigint_handler(int) { g_interrupt = 1; }
+
+struct InterruptGuard {
+    void (*old_handler)(int);
+    InterruptGuard()  { g_interrupt = 0; old_handler = signal(SIGINT, sigint_handler); }
+    ~InterruptGuard() { signal(SIGINT, old_handler); }
+};
 
 typedef struct {
     PyObject_HEAD
@@ -75,9 +84,14 @@ static PyObject* PySCF_run(PySCFObject* self, PyObject* args) {
     PyArg_ParseTuple(args, "|i", &maxiter);
 
     try {
+        InterruptGuard guard;
         self->solver->run_scf(maxiter);
     } catch (const std::runtime_error& e) {
-        PyErr_SetString(PyExc_RuntimeError, e.what());
+        if (g_interrupt) {
+            PyErr_SetNone(PyExc_KeyboardInterrupt);
+        } else {
+            PyErr_SetString(PyExc_RuntimeError, e.what());
+        }
         return NULL;
     }
 
@@ -243,7 +257,17 @@ static PyObject* py_eighe(PyObject* self, PyObject* args, PyObject* kwds) {
     std::vector<Complex> W(n);
     std::vector<Complex> V(n * n);
 
-    eighe(n, Am.data(), W.data(), V.data());
+    try {
+        InterruptGuard guard;
+        eighe(n, Am.data(), W.data(), V.data());
+    } catch (const std::runtime_error&) {
+        Py_DECREF(A_arr);
+        if (g_interrupt)
+            PyErr_SetNone(PyExc_KeyboardInterrupt);
+        else
+            PyErr_SetString(PyExc_RuntimeError, "eighe failed");
+        return NULL;
+    }
 
     Py_DECREF(A_arr);
 

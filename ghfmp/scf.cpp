@@ -1,4 +1,6 @@
 #include "scf.hpp"
+
+volatile sig_atomic_t g_interrupt = 0;
 #include <algorithm>
 #include <cstdlib>
 #include <iostream>
@@ -140,6 +142,8 @@ void SCFSolver::run_scf(int maxiter) {
 
     int iter = 0;
     while (++iter) {
+        if (g_interrupt)
+            throw std::runtime_error("Interrupted");
         if (iter >= maxiter) {
             throw std::runtime_error("SCF did not converge");
             return;
@@ -462,6 +466,7 @@ void eighe(int n, Complex* A, Complex* W, Complex* V) {
     for (auto& w : tw) w.init();
 
     bool converged = false;
+    bool interrupted = false;
 
     #pragma omp parallel
     {
@@ -474,17 +479,22 @@ void eighe(int n, Complex* A, Complex* W, Complex* V) {
         for (int sweep = 0; sweep < 100; sweep++) {
             #pragma omp single
             {
-                mpf_set_ui(off_norm, 0);
-                for (int i = 0; i < n; i++) {
-                    for (int j = i + 1; j < n; j++) {
-                        mpf_mul(w.t1, A[i*n+j].real(), A[i*n+j].real());
-                        mpf_mul(w.t2, A[i*n+j].imag(), A[i*n+j].imag());
-                        mpf_add(w.t1, w.t1, w.t2);
-                        mpf_add(off_norm, off_norm, w.t1);
+                if (g_interrupt) {
+                    interrupted = true;
+                    converged = true;
+                } else {
+                    mpf_set_ui(off_norm, 0);
+                    for (int i = 0; i < n; i++) {
+                        for (int j = i + 1; j < n; j++) {
+                            mpf_mul(w.t1, A[i*n+j].real(), A[i*n+j].real());
+                            mpf_mul(w.t2, A[i*n+j].imag(), A[i*n+j].imag());
+                            mpf_add(w.t1, w.t1, w.t2);
+                            mpf_add(off_norm, off_norm, w.t1);
+                        }
                     }
+                    mpf_sqrt(off_norm, off_norm);
+                    converged = (mpf_cmp(off_norm, threshold) < 0);
                 }
-                mpf_sqrt(off_norm, off_norm);
-                converged = (mpf_cmp(off_norm, threshold) < 0);
             }
 
             if (converged) break;
@@ -494,6 +504,7 @@ void eighe(int n, Complex* A, Complex* W, Complex* V) {
                 // Disjoint pairs touch disjoint rows — safe to parallelize.
                 #pragma omp for schedule(static)
                 for (int k = 0; k < npairs; k++) {
+                    if (g_interrupt) { pp[k].skip = true; continue; }
                     auto [p, q] = schedule[r * npairs + k];
                     if (p >= n || q >= n) { pp[k].skip = true; continue; }
 
@@ -553,7 +564,7 @@ void eighe(int n, Complex* A, Complex* W, Complex* V) {
                 // Disjoint pairs touch disjoint columns — safe to parallelize.
                 #pragma omp for schedule(static)
                 for (int k = 0; k < npairs; k++) {
-                    if (pp[k].skip) continue;
+                    if (pp[k].skip || g_interrupt) continue;
                     auto [p, q] = schedule[r * npairs + k];
 
                     // Column/V coefficients:
@@ -587,19 +598,21 @@ void eighe(int n, Complex* A, Complex* W, Complex* V) {
         }
     }
 
-    for (int i = 0; i < n; i++)
-        W[i].copy_from(A[i*n+i]);
+    if (!interrupted) {
+        for (int i = 0; i < n; i++)
+            W[i].copy_from(A[i*n+i]);
 
-    // Sort eigenvalues ascending, permute eigenvector columns
-    for (int i = 0; i < n - 1; i++) {
-        int mi = i;
-        for (int j = i + 1; j < n; j++)
-            if (mpf_cmp(W[j].real(), W[mi].real()) < 0)
-                mi = j;
-        if (mi != i) {
-            std::swap(W[i], W[mi]);
-            for (int k = 0; k < n; k++)
-                std::swap(V[k*n+i], V[k*n+mi]);
+        // Sort eigenvalues ascending, permute eigenvector columns
+        for (int i = 0; i < n - 1; i++) {
+            int mi = i;
+            for (int j = i + 1; j < n; j++)
+                if (mpf_cmp(W[j].real(), W[mi].real()) < 0)
+                    mi = j;
+            if (mi != i) {
+                std::swap(W[i], W[mi]);
+                for (int k = 0; k < n; k++)
+                    std::swap(V[k*n+i], V[k*n+mi]);
+            }
         }
     }
 
@@ -607,5 +620,8 @@ void eighe(int n, Complex* A, Complex* W, Complex* V) {
     for (auto& p : pp) p.clear();
     mpf_clear(threshold);
     mpf_clear(off_norm);
+
+    if (interrupted)
+        throw std::runtime_error("Interrupted");
 }
 

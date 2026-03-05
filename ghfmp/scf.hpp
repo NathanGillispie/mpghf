@@ -3,7 +3,10 @@
 
 #include <vector>
 #include <stdexcept>
+#include <csignal>
 #include <gmp.h>
+
+extern volatile sig_atomic_t g_interrupt;
 
 class Complex;
 
