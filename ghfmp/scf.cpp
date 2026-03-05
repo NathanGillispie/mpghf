@@ -1,6 +1,8 @@
 #include "scf.hpp"
 #include <algorithm>
+#include <cstdlib>
 #include <iostream>
+#include <string>
 
 SCFSolver::SCFSolver(int nao, int nelec,
                      const double* S,
@@ -87,8 +89,39 @@ void SCFSolver::compute_energy() {
         }
     }
 
-    gmp_printf("    Etot: %.*Ff\n",
-               (int)(mpf_get_default_prec() * 0.30103), energy_.real());
+}
+
+static void print_ansi_energy(const mpf_t last_e, const mpf_t cur_e) {
+    int digits = (int)(mpf_get_default_prec() * 0.30103);
+
+    char *cur_buf = nullptr, *last_buf = nullptr;
+    gmp_asprintf(&cur_buf, "%.*Ff", digits, cur_e);
+    gmp_asprintf(&last_buf, "%.*Ff", digits, last_e);
+    std::string cur(cur_buf), last(last_buf);
+    free(cur_buf);
+    free(last_buf);
+
+    auto dot = cur.find('.');
+    if (dot == std::string::npos || mpf_sgn(last_e) != mpf_sgn(cur_e)) {
+        printf("    Etot: %s\n", cur.c_str());
+        return;
+    }
+
+    size_t match_end = 0;
+    for (size_t i = 0; i < std::min(cur.size(), last.size()); i++) {
+        if (cur[i] != last[i]) break;
+        match_end = i + 1;
+    }
+
+    size_t frac_start = dot + 1;
+    size_t num_same = (match_end > frac_start) ? match_end - frac_start : 0;
+    size_t frac_len = cur.size() - frac_start;
+    if (num_same > frac_len) num_same = frac_len;
+
+    printf("    Etot: %s.\033[42m%.*s\033[0m%s\n",
+           cur.substr(0, dot).c_str(),
+           (int)num_same, cur.c_str() + frac_start,
+           cur.c_str() + frac_start + num_same);
 }
 
 void SCFSolver::run_scf(int maxiter) {
@@ -134,6 +167,7 @@ void SCFSolver::run_scf(int maxiter) {
 
         energy_last.copy_from(energy_.real());
         compute_energy();
+        print_ansi_energy(energy_last.get(), energy_.real());
         Real e_diff;
         e_diff.copy_from(energy_.real());
         e_diff -= energy_last;
