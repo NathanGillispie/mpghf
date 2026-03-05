@@ -2,6 +2,7 @@
 #define SCF_HPP
 
 #include <vector>
+#include <stdexcept>
 #include <gmp.h>
 
 class Complex;
@@ -9,6 +10,7 @@ class Complex;
 class Real {
 public:
     Real() { mpf_init(val_); }
+    explicit Real(double v) { mpf_init(val_); mpf_set_d(val_, v); }
     ~Real() { mpf_clear(val_); }
 
     Real(const Real&) = delete;
@@ -18,6 +20,7 @@ public:
     Real& operator=(Real&& o) noexcept { mpf_swap(val_, o.val_); return *this; }
 
     void copy_from(const Real& o) { mpf_set(val_, o.val_); }
+    void copy_from(const mpf_t& v) { mpf_set(val_, v); }
     void set_d(double v) { mpf_set_d(val_, v); }
     double get_d() const { return mpf_get_d(val_); }
 
@@ -43,6 +46,14 @@ public:
     }
 
     Real operator-() const { Real r; mpf_neg(r.val_, val_); return r; }
+    Real abs() const { Real r; mpf_abs(r.val_, val_); return r; }
+
+    friend bool operator<(const Real& a, const Real& b)  { return mpf_cmp(a.val_, b.val_) < 0; }
+    friend bool operator>(const Real& a, const Real& b)  { return mpf_cmp(a.val_, b.val_) > 0; }
+    friend bool operator<=(const Real& a, const Real& b) { return mpf_cmp(a.val_, b.val_) <= 0; }
+    friend bool operator>=(const Real& a, const Real& b) { return mpf_cmp(a.val_, b.val_) >= 0; }
+    friend bool operator==(const Real& a, const Real& b) { return mpf_cmp(a.val_, b.val_) == 0; }
+    friend bool operator!=(const Real& a, const Real& b) { return mpf_cmp(a.val_, b.val_) != 0; }
 
 private:
     mpf_t val_;
@@ -265,7 +276,7 @@ void eighe(int n, Complex* A, Complex* W, Complex* V);
 
 class SCFSolver {
 public:
-    SCFSolver(int nao,
+    SCFSolver(int nao, int nelec,
               const double* S,
               const double* Hcore,
               const double* eri);
@@ -282,19 +293,23 @@ public:
     void compute_JK();
 
 private:
-    int nao_;
+    const int nao_;
+    const int nelec_;
+    Complex energy_;
 
     void compute_X();
+    void compute_F();
+    void compute_energy();
 
     std::vector<Complex> S_;
     std::vector<Complex> Hcore_;
     std::vector<Real> eri_;
 
     std::vector<Complex> X_;
+    std::vector<Complex> X2_;
     std::vector<Complex> JK_;
     std::vector<Complex> F_;
     std::vector<Complex> D_;
-    Complex energy_;
 };
 
 #endif

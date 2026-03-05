@@ -15,8 +15,9 @@ def test_eigh(atom, basis):
     ovlp = mol.intor('int1e_ovlp')
     h1e = mol.intor('int1e_kin') + mol.intor('int1e_nuc')
     eri = mol.intor('int2e')
+    nelec = mol.nelec[0] + mol.nelec[1]
 
-    solver = ghfmp.Solver(ovlp, h1e, eri)
+    solver = ghfmp.Solver(nelec, ovlp, h1e, eri)
     X = solver.get_X().real
 
     X_ref = scipy.linalg.fractional_matrix_power(ovlp, -0.5)

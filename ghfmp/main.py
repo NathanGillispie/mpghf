@@ -17,14 +17,15 @@ print(f'pyscf E= {mf.e_tot:.15f}', flush=True)
 
 guess_dm = mf.make_rdm1()
 nao = mol.nao
+nelec = mol.nelec[0] + mol.nelec[1]
 
 ovlp = mol.intor('int1e_ovlp')
 h1e = mol.intor('int1e_kin') + mol.intor('int1e_nuc')
 eri = mol.intor('int2e')
 
-solver = ghfmp.Solver(ovlp, h1e, eri)
+solver = ghfmp.Solver(nelec, ovlp, h1e, eri)
 solver.set_density(np.asarray(guess_dm, dtype=np.complex128))
 
-energy = solver.run_scf(1)
+energy = solver.run_scf(10)
 
 print("Energy:", energy)

@@ -3,7 +3,7 @@
 #include <numpy/arrayobject.h>
 #include "scf.hpp"
 
-#define MPF_PRECISION 64
+#define MPF_PRECISION 128
 
 typedef struct {
     PyObject_HEAD
@@ -11,9 +11,10 @@ typedef struct {
 } PySCFObject;
 
 static int PySCF_init(PySCFObject* self, PyObject* args, PyObject* kwds) {
+    int nelec;
     PyObject *S_obj, *H_obj, *eri_obj;
 
-    if (!PyArg_ParseTuple(args, "OOO", &S_obj, &H_obj, &eri_obj))
+    if (!PyArg_ParseTuple(args, "iOOO", &nelec, &S_obj, &H_obj, &eri_obj))
         return -1;
 
     delete self->solver;
@@ -35,7 +36,7 @@ static int PySCF_init(PySCFObject* self, PyObject* args, PyObject* kwds) {
 
     mpf_set_default_prec(MPF_PRECISION);
     self->solver = new SCFSolver(
-        nao,
+        nao, nelec,
         (double*) PyArray_DATA(S_arr),
         (double*) PyArray_DATA(H_arr),
         (double*) PyArray_DATA(eri_arr)
@@ -68,7 +69,12 @@ static PyObject* PySCF_run(PySCFObject* self, PyObject* args) {
     int maxiter = 50;
     PyArg_ParseTuple(args, "|i", &maxiter);
 
-    self->solver->run_scf(maxiter);
+    try {
+        self->solver->run_scf(maxiter);
+    } catch (const std::runtime_error& e) {
+        PyErr_SetString(PyExc_RuntimeError, e.what());
+        return NULL;
+    }
 
     return PyFloat_FromDouble(self->solver->get_energy());
 }

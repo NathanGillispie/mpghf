@@ -1,21 +1,27 @@
 #include "scf.hpp"
 #include <algorithm>
+#include <iostream>
 
-SCFSolver::SCFSolver(int nao,
+SCFSolver::SCFSolver(int nao, int nelec,
                      const double* S,
                      const double* Hcore,
                      const double* eri)
     : nao_(nao),
+      nelec_(nelec),
       S_(nao * nao),
-      Hcore_(nao * nao),
+      Hcore_(4 * nao * nao),
       eri_(nao * nao * nao * nao),
       D_(4 * nao * nao),
       F_(4 * nao * nao)
 {
     for (int i = 0; i < nao * nao; i++)
         S_[i].set_d(S[i]);
-    for (int i = 0; i < nao * nao; i++)
-        Hcore_[i].set_d(Hcore[i]);
+    for (int i = 0; i < nao; i++) {
+        for (int j = 0; j < nao; j++) {
+            Hcore_[i*2*nao+j].set_d(Hcore[i*nao+j]);
+            Hcore_[nao*nao*2 + nao + i*2*nao+j].set_d(Hcore[i*nao+j]);
+        }
+    }
     for (int i = 0; i < nao * nao * nao * nao; i++)
         eri_[i].set_d(eri[i]);  // Real, not Complex — no imaginary part allocated
 
@@ -24,15 +30,168 @@ SCFSolver::SCFSolver(int nao,
 
 SCFSolver::~SCFSolver() = default;
 
-void SCFSolver::run_scf(int maxiter) {
+void SCFSolver::compute_F() {
+    int dim = 2*nao_;
+
+    std::vector<Complex> F_tmp(dim * dim);
+    F_.resize(dim*dim);
+
+    for (int i = 0; i < dim*dim; i++) {
+        F_[i].copy_from(JK_[i]);
+    }
+
+    for (int mu = 0; mu < nao_; mu++) {
+        for (int nu = 0; nu < nao_; nu++) {
+            F_[mu*dim + nu] += Hcore_[mu*nao_ + nu];
+            F_[dim*nao_ + nao_ + mu*dim + nu] += Hcore_[mu*nao_ + nu];
+        }
+    }
+
+    // Orthogonalize F
+    const int AA = 0;
+    const int AB = nao_;
+    const int BA = dim*nao_;
+    const int BB = nao_ + dim*nao_;
+
+    Complex* __restrict Faa = F_.data() + AA;
+    Complex* __restrict Fab = F_.data() + AB;
+    Complex* __restrict Fba = F_.data() + BA;
+    Complex* __restrict Fbb = F_.data() + BB;
+
+    Complex* __restrict Ftaa = F_tmp.data() + AA;
+    Complex* __restrict Ftab = F_tmp.data() + AB;
+    Complex* __restrict Ftba = F_tmp.data() + BA;
+    Complex* __restrict Ftbb = F_tmp.data() + BB;
+
+
+    // (XT)iμ F_μν -> F_tmp iν
+    for (int i = 0; i < nao_; i++) {
+        for (int nu = 0; nu < nao_; nu++) {
+            for (int mu = 0; mu < nao_; mu++) {
+                // F_tmp[i*dim+nu] += X2_[mu*dim_+i]*F_[mu*dim+nu];
+                Ftaa[i*dim+nu] += X_[mu*nao_+i]*Faa[mu*dim+nu];
+                Ftab[i*dim+nu] += X_[mu*nao_+i]*Fab[mu*dim+nu];
+                Ftba[i*dim+nu] += X_[mu*nao_+i]*Fba[mu*dim+nu];
+                Ftbb[i*dim+nu] += X_[mu*nao_+i]*Fbb[mu*dim+nu];
+            }
+        }
+    }
+
+    // F_tmp iν Xνj -> F_ij
+    for (int i = 0; i < nao_; i++) {
+        for (int j = 0; j < nao_; j++) {
+            Faa[i*dim+j].set_d(0.0);
+            Fab[i*dim+j].set_d(0.0);
+            Fba[i*dim+j].set_d(0.0);
+            Fbb[i*dim+j].set_d(0.0);
+            for (int nu = 0; nu < nao_; nu++) {
+                Faa[i*dim+j] += X_[nu*nao_+j]*Ftaa[i*dim+nu];
+                Fab[i*dim+j] += X_[nu*nao_+j]*Ftab[i*dim+nu];
+                Fba[i*dim+j] += X_[nu*nao_+j]*Ftba[i*dim+nu];
+                Fbb[i*dim+j] += X_[nu*nao_+j]*Ftbb[i*dim+nu];
+            }
+        }
+    }
+}
+
+void SCFSolver::compute_energy() {
     energy_.set_d(0.0);
+    const int dim = 2*nao_;
+
+    const int AA = 0;
+    const int BB = nao_ + dim*nao_;
+
+    Complex* __restrict Daa = D_.data() + AA;
+    Complex* __restrict Dbb = D_.data() + BB;
+
+    Real half(.5);
 
     // 1e core energy
-    int dim = 2 * nao_;
-    for (int i = 0; i < nao_; i++) {
-        Complex h = Hcore_[i * nao_ + i].conj();
-        energy_ += h * (D_[i * dim + i] + D_[dim * nao_ + nao_ + i * dim + i]);
+    for (int mu = 0; mu < nao_; mu++) {
+        for (int nu = 0; nu < nao_; nu++) {
+            Complex h = Hcore_[nu*nao_ + mu].conj();
+            energy_ += h * (Daa[mu*dim + nu] + Dbb[mu*dim + nu]);
+        }
     }
+
+    for (int mu = 0; mu < dim; mu++) {
+        for (int nu = 0; nu < dim; nu++) {
+            energy_ += half * (JK_[nu*dim+mu]*D_[mu*dim+nu]);
+        }
+    }
+
+    gmp_printf("Computed energy as %.*Ff\n",
+               (int)(mpf_get_default_prec() * 0.30103), energy_.real());
+}
+
+void SCFSolver::run_scf(int maxiter) {
+    Real energy_last; // set to 0
+
+    const int dim = 2*nao_;
+    std::vector<Complex> evals(dim);
+    std::vector<Complex> evecs(dim*dim);
+    std::vector<Complex> C_(dim*dim);
+
+    const int AA = 0;
+    const int AB = nao_;
+    const int BA = dim*nao_;
+    const int BB = nao_ + dim*nao_;
+
+    Complex* __restrict Caa = C_.data() + AA;
+    Complex* __restrict Cab = C_.data() + AB;
+    Complex* __restrict Cba = C_.data() + BA;
+    Complex* __restrict Cbb = C_.data() + BB;
+
+    int iter = 0;
+    while (++iter) {
+        if (iter >= maxiter) {
+            throw std::runtime_error("SCF did not converge");
+            return;
+        }
+
+        compute_JK();
+        compute_F();
+
+        // Don't forget that F_ gets destroyed during this operation.
+        eighe(dim, F_.data(), evals.data(), evecs.data());
+
+        // Back transform: Xμi evecsij -> C_μj
+        for (int mu = 0; mu < nao_; mu++) {
+            for (int j = 0; j < nao_; j++) {
+                Caa[mu*dim+j].set_d(0.0);
+                Cab[mu*dim+j].set_d(0.0);
+                Cba[mu*dim+j].set_d(0.0);
+                Cbb[mu*dim+j].set_d(0.0);
+                for (int i = 0; i < nao_; i++) {
+                    Caa[mu*dim+j] += X_[mu*nao_+i]*evecs[AA + i*dim+j];
+                    Cab[mu*dim+j] += X_[mu*nao_+i]*evecs[AB + i*dim+j];
+                    Cba[mu*dim+j] += X_[mu*nao_+i]*evecs[BA + i*dim+j];
+                    Cbb[mu*dim+j] += X_[mu*nao_+i]*evecs[BB + i*dim+j];
+                }
+            }
+        }
+
+        // Compute density: Cμi (C.H)iν --> D_μν
+        for (int mu = 0; mu < dim; mu++) {
+            for (int nu = 0; nu < dim; nu++) {
+                D_[mu*dim+nu].set_d(0.0);
+                for (int i = 0; i < nelec_; i++) {
+                    D_[mu*dim+nu] += C_[mu*dim+i]*C_[nu*dim+i].conj();
+                }
+            }
+        }
+
+        energy_last.copy_from(energy_.real());
+        compute_energy();
+        Real e_diff;
+        e_diff.copy_from(energy_.real());
+        e_diff -= energy_last;
+        e_diff = e_diff.abs();
+
+        if (e_diff < Real(1e-12)) break;
+    }
+
+
 }
 
 double SCFSolver::get_energy() const {
@@ -71,6 +230,14 @@ void SCFSolver::compute_X() {
                 Complex term = U[i*n+k] * inv_sqrt_lam[k] * U[j*n+k].conj();
                 X_[i*n+j] += term;
             }
+        }
+    }
+
+    X2_.resize(4*n*n);
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            X2_[2*n*i+j].copy_from(X_[i*n+j]);
+            X2_[2*n*n+n+2*n*i+j].copy_from(X_[i*n+j]);
         }
     }
 }
@@ -162,7 +329,6 @@ void SCFSolver::get_JK(double* JK_out) const {
     }
 }
 
-
 void SCFSolver::get_X(double* X_out) const {
     int n2 = nao_ * nao_;
     for (int i = 0; i < n2; i++) {
@@ -170,6 +336,8 @@ void SCFSolver::get_X(double* X_out) const {
         X_out[2 * i + 1] = X_[i].get_imag_d();
     }
 }
+
+/*** HERMITIAN EIGENVALUE SOLVER ***/
 
 void eighe(int n, Complex* A, Complex* W, Complex* V) {
     for (int i = 0; i < n * n; i++)

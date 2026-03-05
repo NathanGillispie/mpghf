@@ -16,8 +16,10 @@ def test_jk(atom, basis):
     ovlp = mol.intor('int1e_ovlp')
     h1e = mol.intor('int1e_kin') + mol.intor('int1e_nuc')
     eri = mol.intor('int2e')
+    nelec = mol.nelec[0] + mol.nelec[1]
 
     nao = mol.nao
+
     guess_dm = pyscf.scf.GHF(mol).get_init_guess(key='1e')
     # pert = np.random.random(guess_dm.shape)*.05
     # guess_dm += (pert+pert.T)
@@ -31,7 +33,7 @@ def test_jk(atom, basis):
     jk[:nao,nao:] += -np.einsum('ls,msln->mn',dab,eri)
     jk[nao:,:nao] += jk[:nao,nao:].conj().T
 
-    solver = ghfmp.Solver(ovlp, h1e, eri)
+    solver = ghfmp.Solver(nelec, ovlp, h1e, eri)
     solver.set_density(np.asarray(guess_dm, dtype=np.complex128))
     solver.compute_JK()
     jk_cpp = solver.get_JK().real
