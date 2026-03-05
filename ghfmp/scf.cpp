@@ -3,6 +3,10 @@
 #include <cstdlib>
 #include <iostream>
 #include <string>
+#include <utility>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 SCFSolver::SCFSolver(int nao, int nelec,
                      const double* S,
@@ -331,101 +335,252 @@ void SCFSolver::get_F(double* F_out) const {
 
 /*** HERMITIAN EIGENVALUE SOLVER ***/
 
+// Apply a 2x2 unitary rotation to a pair of complex values in-place:
+//   Z1' = c * Z1 + b1 * Z2
+//   Z2' = b2 * Z1 + c * Z2
+// w1/w2/t1/t2 are pre-allocated work mpf_t's (no allocations).
+static inline void apply_rotation_inplace(
+    const mpf_t c_val,
+    const mpf_t b1_re, const mpf_t b1_im,
+    const mpf_t b2_re, const mpf_t b2_im,
+    mpf_t z1_re, mpf_t z1_im,
+    mpf_t z2_re, mpf_t z2_im,
+    mpf_t w1_re, mpf_t w1_im, mpf_t w2_re, mpf_t w2_im,
+    mpf_t t1, mpf_t t2)
+{
+    mpf_mul(w1_re, c_val, z1_re);
+    mpf_mul(t1, b1_re, z2_re);
+    mpf_mul(t2, b1_im, z2_im);
+    mpf_sub(t1, t1, t2);
+    mpf_add(w1_re, w1_re, t1);
+
+    mpf_mul(w1_im, c_val, z1_im);
+    mpf_mul(t1, b1_re, z2_im);
+    mpf_mul(t2, b1_im, z2_re);
+    mpf_add(t1, t1, t2);
+    mpf_add(w1_im, w1_im, t1);
+
+    mpf_mul(w2_re, c_val, z2_re);
+    mpf_mul(t1, b2_re, z1_re);
+    mpf_mul(t2, b2_im, z1_im);
+    mpf_sub(t1, t1, t2);
+    mpf_add(w2_re, w2_re, t1);
+
+    mpf_mul(w2_im, c_val, z2_im);
+    mpf_mul(t1, b2_re, z1_im);
+    mpf_mul(t2, b2_im, z1_re);
+    mpf_add(t1, t1, t2);
+    mpf_add(w2_im, w2_im, t1);
+
+    mpf_set(z1_re, w1_re);
+    mpf_set(z1_im, w1_im);
+    mpf_set(z2_re, w2_re);
+    mpf_set(z2_im, w2_im);
+}
+
 void eighe(int n, Complex* A, Complex* W, Complex* V) {
     for (int i = 0; i < n * n; i++)
         V[i].set_d(0.0);
     for (int i = 0; i < n; i++)
         V[i * n + i].set_d(1.0);
 
-    mpf_t mag2, mag, tau, t_val, c_val, s_val, tmp1, tmp2, off_norm, threshold;
-    mpf_init(mag2); mpf_init(mag); mpf_init(tau); mpf_init(t_val);
-    mpf_init(c_val); mpf_init(s_val); mpf_init(tmp1); mpf_init(tmp2);
-    mpf_init(off_norm); mpf_init(threshold);
+    if (n <= 1) {
+        if (n == 1) W[0].copy_from(A[0]);
+        return;
+    }
 
     mp_bitcnt_t prec = mpf_get_default_prec();
+    mpf_t threshold, off_norm;
+    mpf_init(threshold);
+    mpf_init(off_norm);
     mpf_set_ui(threshold, 1);
     mpf_div_2exp(threshold, threshold, prec - 16);
 
-    for (int sweep = 0; sweep < 100; sweep++) {
-        mpf_set_ui(off_norm, 0);
-        for (int i = 0; i < n; i++) {
-            for (int j = i + 1; j < n; j++) {
-                mpf_mul(tmp1, A[i*n+j].real(), A[i*n+j].real());
-                mpf_mul(tmp2, A[i*n+j].imag(), A[i*n+j].imag());
-                mpf_add(tmp1, tmp1, tmp2);
-                mpf_add(off_norm, off_norm, tmp1);
+    // Round-robin tournament: n-1 rounds of n/2 disjoint pairs per sweep.
+    // Disjoint pairs can be rotated in parallel (no shared rows/cols).
+    int nn = (n % 2 == 0) ? n : n + 1;
+    int nrounds = nn - 1;
+    int npairs  = nn / 2;
+    std::vector<std::pair<int,int>> schedule(nrounds * npairs);
+    {
+        std::vector<int> idx(nn);
+        for (int i = 0; i < nn; i++) idx[i] = i;
+        for (int r = 0; r < nrounds; r++) {
+            for (int k = 0; k < npairs; k++) {
+                int a = idx[k], b = idx[nn - 1 - k];
+                if (a > b) std::swap(a, b);
+                schedule[r * npairs + k] = {a, b};
             }
+            int last = idx[nn - 1];
+            for (int i = nn - 1; i > 1; i--) idx[i] = idx[i - 1];
+            idx[1] = last;
         }
-        mpf_sqrt(off_norm, off_norm);
-        if (mpf_cmp(off_norm, threshold) < 0)
-            break;
+    }
 
-        for (int p = 0; p < n - 1; p++) {
-            for (int q = p + 1; q < n; q++) {
-                mpf_mul(tmp1, A[p*n+q].real(), A[p*n+q].real());
-                mpf_mul(tmp2, A[p*n+q].imag(), A[p*n+q].imag());
-                mpf_add(mag2, tmp1, tmp2);
-                if (mpf_sgn(mag2) == 0)
-                    continue;
+    // Per-pair storage for rotation params across the row/col barrier
+    struct PairParams {
+        mpf_t c, sp_re, sp_im;
+        bool skip;
+        void init() { mpf_init(c); mpf_init(sp_re); mpf_init(sp_im); skip = true; }
+        void clear() { mpf_clear(c); mpf_clear(sp_re); mpf_clear(sp_im); }
+    };
+    std::vector<PairParams> pp(npairs);
+    for (auto& p : pp) p.init();
 
-                mpf_sqrt(mag, mag2);
+    int nthreads = 1;
+    #ifdef _OPENMP
+    nthreads = omp_get_max_threads();
+    #endif
 
-                // phase = A[p][q] / |A[p][q]|
-                Complex phase;
-                mpf_div(phase.real(), A[p*n+q].real(), mag);
-                mpf_div(phase.imag(), A[p*n+q].imag(), mag);
+    // Pre-allocated per-thread work buffers — zero mpf_init/clear in inner loops
+    struct ThreadWork {
+        mpf_t mag2, mag, tau, t_val, c_val, s_val;
+        mpf_t phase_re, phase_im;
+        mpf_t b1_re, b1_im, b2_re, b2_im;
+        mpf_t w1_re, w1_im, w2_re, w2_im;
+        mpf_t t1, t2;
+        void init() {
+            mpf_init(mag2); mpf_init(mag); mpf_init(tau); mpf_init(t_val);
+            mpf_init(c_val); mpf_init(s_val);
+            mpf_init(phase_re); mpf_init(phase_im);
+            mpf_init(b1_re); mpf_init(b1_im); mpf_init(b2_re); mpf_init(b2_im);
+            mpf_init(w1_re); mpf_init(w1_im); mpf_init(w2_re); mpf_init(w2_im);
+            mpf_init(t1); mpf_init(t2);
+        }
+        void clear() {
+            mpf_clear(mag2); mpf_clear(mag); mpf_clear(tau); mpf_clear(t_val);
+            mpf_clear(c_val); mpf_clear(s_val);
+            mpf_clear(phase_re); mpf_clear(phase_im);
+            mpf_clear(b1_re); mpf_clear(b1_im); mpf_clear(b2_re); mpf_clear(b2_im);
+            mpf_clear(w1_re); mpf_clear(w1_im); mpf_clear(w2_re); mpf_clear(w2_im);
+            mpf_clear(t1); mpf_clear(t2);
+        }
+    };
+    std::vector<ThreadWork> tw(nthreads);
+    for (auto& w : tw) w.init();
 
-                // tau = (A[p][p] - A[q][q]) / (2|A[p][q]|)
-                mpf_sub(tau, A[p*n+p].real(), A[q*n+q].real());
-                mpf_mul_ui(tmp1, mag, 2);
-                mpf_div(tau, tau, tmp1);
+    bool converged = false;
 
-                // t = tau -/+ sqrt(tau^2+1), picking the root with smaller |t|
-                mpf_mul(tmp1, tau, tau);
-                mpf_add_ui(tmp1, tmp1, 1);
-                mpf_sqrt(tmp1, tmp1);
-                if (mpf_sgn(tau) >= 0) {
-                    mpf_sub(t_val, tau, tmp1);   // tau - sqrt(tau^2+1)
-                } else {
-                    mpf_add(t_val, tau, tmp1);   // tau + sqrt(tau^2+1)
-                }
+    #pragma omp parallel
+    {
+        int tid = 0;
+        #ifdef _OPENMP
+        tid = omp_get_thread_num();
+        #endif
+        auto& w = tw[tid];
 
-                // c = 1/sqrt(1+t^2), s = t*c
-                mpf_mul(tmp1, t_val, t_val);
-                mpf_add_ui(tmp1, tmp1, 1);
-                mpf_sqrt(tmp1, tmp1);
-                mpf_ui_div(c_val, 1, tmp1);
-                mpf_mul(s_val, t_val, c_val);
-
-                Complex s_phase      = scale_real(s_val, phase);
-                Complex neg_s_phase  = -s_phase;
-                Complex conj_phase   = phase.conj();
-                Complex s_cphase     = scale_real(s_val, conj_phase);
-                Complex neg_s_cphase = -s_cphase;
-
-                // G^H rows: [c, -s*phase], [s*conj(phase), c]
-                for (int j = 0; j < n; j++) {
-                    Complex ap = scale_real(c_val, A[p*n+j]) + neg_s_phase * A[q*n+j];
-                    Complex aq = s_cphase * A[p*n+j] + scale_real(c_val, A[q*n+j]);
-                    A[p*n+j] = std::move(ap);
-                    A[q*n+j] = std::move(aq);
-                }
-
-                // G cols: [c, -s*conj(phase)]^T  and  [s*phase, c]^T
+        for (int sweep = 0; sweep < 100; sweep++) {
+            #pragma omp single
+            {
+                mpf_set_ui(off_norm, 0);
                 for (int i = 0; i < n; i++) {
-                    Complex aip = scale_real(c_val, A[i*n+p]) + neg_s_cphase * A[i*n+q];
-                    Complex aiq = s_phase * A[i*n+p] + scale_real(c_val, A[i*n+q]);
-                    A[i*n+p] = std::move(aip);
-                    A[i*n+q] = std::move(aiq);
+                    for (int j = i + 1; j < n; j++) {
+                        mpf_mul(w.t1, A[i*n+j].real(), A[i*n+j].real());
+                        mpf_mul(w.t2, A[i*n+j].imag(), A[i*n+j].imag());
+                        mpf_add(w.t1, w.t1, w.t2);
+                        mpf_add(off_norm, off_norm, w.t1);
+                    }
                 }
+                mpf_sqrt(off_norm, off_norm);
+                converged = (mpf_cmp(off_norm, threshold) < 0);
+            }
 
-                // V = V * G
-                for (int i = 0; i < n; i++) {
-                    Complex vp = scale_real(c_val, V[i*n+p]) + neg_s_cphase * V[i*n+q];
-                    Complex vq = s_phase * V[i*n+p] + scale_real(c_val, V[i*n+q]);
-                    V[i*n+p] = std::move(vp);
-                    V[i*n+q] = std::move(vq);
+            if (converged) break;
+
+            for (int r = 0; r < nrounds; r++) {
+                // Phase 1: compute rotation params + row update (G^H on left)
+                // Disjoint pairs touch disjoint rows — safe to parallelize.
+                #pragma omp for schedule(static)
+                for (int k = 0; k < npairs; k++) {
+                    auto [p, q] = schedule[r * npairs + k];
+                    if (p >= n || q >= n) { pp[k].skip = true; continue; }
+
+                    mpf_mul(w.t1, A[p*n+q].real(), A[p*n+q].real());
+                    mpf_mul(w.t2, A[p*n+q].imag(), A[p*n+q].imag());
+                    mpf_add(w.mag2, w.t1, w.t2);
+                    if (mpf_sgn(w.mag2) == 0) { pp[k].skip = true; continue; }
+                    pp[k].skip = false;
+
+                    mpf_sqrt(w.mag, w.mag2);
+                    mpf_div(w.phase_re, A[p*n+q].real(), w.mag);
+                    mpf_div(w.phase_im, A[p*n+q].imag(), w.mag);
+
+                    mpf_sub(w.tau, A[p*n+p].real(), A[q*n+q].real());
+                    mpf_mul_ui(w.t1, w.mag, 2);
+                    mpf_div(w.tau, w.tau, w.t1);
+
+                    mpf_mul(w.t1, w.tau, w.tau);
+                    mpf_add_ui(w.t1, w.t1, 1);
+                    mpf_sqrt(w.t1, w.t1);
+                    if (mpf_sgn(w.tau) >= 0)
+                        mpf_sub(w.t_val, w.tau, w.t1);
+                    else
+                        mpf_add(w.t_val, w.tau, w.t1);
+
+                    mpf_mul(w.t1, w.t_val, w.t_val);
+                    mpf_add_ui(w.t1, w.t1, 1);
+                    mpf_sqrt(w.t1, w.t1);
+                    mpf_ui_div(w.c_val, 1, w.t1);
+                    mpf_mul(w.s_val, w.t_val, w.c_val);
+
+                    // sp = s * phase — store for Phase 2
+                    mpf_mul(pp[k].sp_re, w.s_val, w.phase_re);
+                    mpf_mul(pp[k].sp_im, w.s_val, w.phase_im);
+                    mpf_set(pp[k].c, w.c_val);
+
+                    // Row update coefficients:
+                    //   b1 = neg_s_phase  = (-sp_re, -sp_im)
+                    //   b2 = s_conj_phase = ( sp_re, -sp_im)
+                    mpf_neg(w.b1_re, pp[k].sp_re);
+                    mpf_neg(w.b1_im, pp[k].sp_im);
+                    mpf_set(w.b2_re, pp[k].sp_re);
+                    mpf_neg(w.b2_im, pp[k].sp_im);
+
+                    for (int j = 0; j < n; j++) {
+                        apply_rotation_inplace(
+                            pp[k].c, w.b1_re, w.b1_im, w.b2_re, w.b2_im,
+                            A[p*n+j].real(), A[p*n+j].imag(),
+                            A[q*n+j].real(), A[q*n+j].imag(),
+                            w.w1_re, w.w1_im, w.w2_re, w.w2_im,
+                            w.t1, w.t2);
+                    }
                 }
+                // implicit barrier — all row updates done
+
+                // Phase 2: column update + V update (G on right)
+                // Disjoint pairs touch disjoint columns — safe to parallelize.
+                #pragma omp for schedule(static)
+                for (int k = 0; k < npairs; k++) {
+                    if (pp[k].skip) continue;
+                    auto [p, q] = schedule[r * npairs + k];
+
+                    // Column/V coefficients:
+                    //   b1 = neg_s_conj_phase = (-sp_re,  sp_im)
+                    //   b2 = s_phase           = ( sp_re,  sp_im)
+                    mpf_neg(w.b1_re, pp[k].sp_re);
+                    mpf_set(w.b1_im, pp[k].sp_im);
+                    mpf_set(w.b2_re, pp[k].sp_re);
+                    mpf_set(w.b2_im, pp[k].sp_im);
+
+                    for (int i = 0; i < n; i++) {
+                        apply_rotation_inplace(
+                            pp[k].c, w.b1_re, w.b1_im, w.b2_re, w.b2_im,
+                            A[i*n+p].real(), A[i*n+p].imag(),
+                            A[i*n+q].real(), A[i*n+q].imag(),
+                            w.w1_re, w.w1_im, w.w2_re, w.w2_im,
+                            w.t1, w.t2);
+                    }
+
+                    for (int i = 0; i < n; i++) {
+                        apply_rotation_inplace(
+                            pp[k].c, w.b1_re, w.b1_im, w.b2_re, w.b2_im,
+                            V[i*n+p].real(), V[i*n+p].imag(),
+                            V[i*n+q].real(), V[i*n+q].imag(),
+                            w.w1_re, w.w1_im, w.w2_re, w.w2_im,
+                            w.t1, w.t2);
+                    }
+                }
+                // implicit barrier — all column/V updates done
             }
         }
     }
@@ -446,8 +601,9 @@ void eighe(int n, Complex* A, Complex* W, Complex* V) {
         }
     }
 
-    mpf_clear(mag2); mpf_clear(mag); mpf_clear(tau); mpf_clear(t_val);
-    mpf_clear(c_val); mpf_clear(s_val); mpf_clear(tmp1); mpf_clear(tmp2);
-    mpf_clear(off_norm); mpf_clear(threshold);
+    for (auto& w : tw) w.clear();
+    for (auto& p : pp) p.clear();
+    mpf_clear(threshold);
+    mpf_clear(off_norm);
 }
 
