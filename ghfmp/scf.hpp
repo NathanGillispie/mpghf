@@ -289,8 +289,10 @@ public:
     void get_density(double* D_out) const;
     void get_JK(double* D_out) const;
     void get_X(double* X_out) const;
+    void get_F(double* F_out) const;
     int get_nao() const { return nao_; }
     void compute_JK();
+    void compute_F();
 
 private:
     const int nao_;
@@ -298,7 +300,6 @@ private:
     Complex energy_;
 
     void compute_X();
-    void compute_F();
     void compute_energy();
 
     std::vector<Complex> S_;
