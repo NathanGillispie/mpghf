@@ -38,57 +38,26 @@ void SCFSolver::compute_F() {
 
     for (int i = 0; i < dim*dim; i++) {
         F_[i].copy_from(JK_[i]);
-    }
-
-    for (int mu = 0; mu < nao_; mu++) {
-        for (int nu = 0; nu < nao_; nu++) {
-            F_[mu*dim + nu] += Hcore_[mu*nao_ + nu];
-            F_[dim*nao_ + nao_ + mu*dim + nu] += Hcore_[mu*nao_ + nu];
-        }
+        F_[i] += Hcore_[i];
     }
 
     // Orthogonalize F
-    const int AA = 0;
-    const int AB = nao_;
-    const int BA = dim*nao_;
-    const int BB = nao_ + dim*nao_;
-
-    Complex* __restrict Faa = F_.data() + AA;
-    Complex* __restrict Fab = F_.data() + AB;
-    Complex* __restrict Fba = F_.data() + BA;
-    Complex* __restrict Fbb = F_.data() + BB;
-
-    Complex* __restrict Ftaa = F_tmp.data() + AA;
-    Complex* __restrict Ftab = F_tmp.data() + AB;
-    Complex* __restrict Ftba = F_tmp.data() + BA;
-    Complex* __restrict Ftbb = F_tmp.data() + BB;
-
 
     // (XT)iμ F_μν -> F_tmp iν
-    for (int i = 0; i < nao_; i++) {
-        for (int nu = 0; nu < nao_; nu++) {
-            for (int mu = 0; mu < nao_; mu++) {
-                // F_tmp[i*dim+nu] += X2_[mu*dim_+i]*F_[mu*dim+nu];
-                Ftaa[i*dim+nu] += X_[mu*nao_+i]*Faa[mu*dim+nu];
-                Ftab[i*dim+nu] += X_[mu*nao_+i]*Fab[mu*dim+nu];
-                Ftba[i*dim+nu] += X_[mu*nao_+i]*Fba[mu*dim+nu];
-                Ftbb[i*dim+nu] += X_[mu*nao_+i]*Fbb[mu*dim+nu];
+    for (int i = 0; i < dim; i++) {
+        for (int nu = 0; nu < dim; nu++) {
+            for (int mu = 0; mu < dim; mu++) {
+                F_tmp[i*dim+nu] += X2_[mu*dim+i]*F_[mu*dim+nu];
             }
         }
     }
 
     // F_tmp iν Xνj -> F_ij
-    for (int i = 0; i < nao_; i++) {
-        for (int j = 0; j < nao_; j++) {
-            Faa[i*dim+j].set_d(0.0);
-            Fab[i*dim+j].set_d(0.0);
-            Fba[i*dim+j].set_d(0.0);
-            Fbb[i*dim+j].set_d(0.0);
-            for (int nu = 0; nu < nao_; nu++) {
-                Faa[i*dim+j] += X_[nu*nao_+j]*Ftaa[i*dim+nu];
-                Fab[i*dim+j] += X_[nu*nao_+j]*Ftab[i*dim+nu];
-                Fba[i*dim+j] += X_[nu*nao_+j]*Ftba[i*dim+nu];
-                Fbb[i*dim+j] += X_[nu*nao_+j]*Ftbb[i*dim+nu];
+    for (int i = 0; i < dim; i++) {
+        for (int j = 0; j < dim; j++) {
+            F_[i*dim+j].set_d(0.0);
+            for (int nu = 0; nu < dim; nu++) {
+                F_[i*dim+j] += X2_[nu*dim+j]*F_tmp[i*dim+nu];
             }
         }
     }
@@ -132,16 +101,6 @@ void SCFSolver::run_scf(int maxiter) {
     std::vector<Complex> evecs(dim*dim);
     std::vector<Complex> C_(dim*dim);
 
-    const int AA = 0;
-    const int AB = nao_;
-    const int BA = dim*nao_;
-    const int BB = nao_ + dim*nao_;
-
-    Complex* __restrict Caa = C_.data() + AA;
-    Complex* __restrict Cab = C_.data() + AB;
-    Complex* __restrict Cba = C_.data() + BA;
-    Complex* __restrict Cbb = C_.data() + BB;
-
     int iter = 0;
     while (++iter) {
         if (iter >= maxiter) {
@@ -156,17 +115,11 @@ void SCFSolver::run_scf(int maxiter) {
         eighe(dim, F_.data(), evals.data(), evecs.data());
 
         // Back transform: Xμi evecsij -> C_μj
-        for (int mu = 0; mu < nao_; mu++) {
-            for (int j = 0; j < nao_; j++) {
-                Caa[mu*dim+j].set_d(0.0);
-                Cab[mu*dim+j].set_d(0.0);
-                Cba[mu*dim+j].set_d(0.0);
-                Cbb[mu*dim+j].set_d(0.0);
-                for (int i = 0; i < nao_; i++) {
-                    Caa[mu*dim+j] += X_[mu*nao_+i]*evecs[AA + i*dim+j];
-                    Cab[mu*dim+j] += X_[mu*nao_+i]*evecs[AB + i*dim+j];
-                    Cba[mu*dim+j] += X_[mu*nao_+i]*evecs[BA + i*dim+j];
-                    Cbb[mu*dim+j] += X_[mu*nao_+i]*evecs[BB + i*dim+j];
+        for (int mu = 0; mu < dim; mu++) {
+            for (int j = 0; j < dim; j++) {
+                C_[mu*dim+j].set_d(0.0);
+                for (int i = 0; i < dim; i++) {
+                    C_[mu*dim+j] += X2_[mu*dim+i]*evecs[i*dim+j];
                 }
             }
         }

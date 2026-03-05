@@ -7,7 +7,7 @@ import ghfmp
 
 mol = pyscf.gto.M(
     atom="O 0 0 0; O 0 0 1.2",
-    basis="sto-3g",
+    basis="cc-pvdz",
     symmetry=True,
     verbose=0
 )
