@@ -8,18 +8,61 @@ for how it is used. In it you will find an example calculation. You pass in the 
 and some more info and they are converted to GMP versions and used in the SCF procedure.
 
 ## Requirements
- - PySCF
- - C++ compiler with c++17 support
- - OpenMP
- - GMP
- - pytest (optional)
+
+### Python dependencies
+
+- Python 3.9 or newer
+- NumPy
+- SciPy
+- PySCF
+- pytest (optional)
+
+### Native dependencies
+
+Building the extension also requires:
+
+- A C++ compiler with C++17 support
+- OpenMP
+- GMP development headers and libraries
+- `make`
+
+On Ubuntu or Debian, install the native dependencies with:
+
+```bash
+sudo apt-get install g++ libgmp-dev make
+```
+
+Alternatively, GMP can be installed with conda:
+
+```bash
+conda install -c conda-forge gmp
+```
+
+The GMP development files are required when compiling the C++ extension; they
+cannot be installed by pip through `pyproject.toml`.
 
 ## Building + Testing
 
-Build the project by running `make` in the root directory.
+Install the Python dependencies from the repository root:
 
-Tests can be run with `pytest`. They include tests for the custom eigenvalue solver,
-building of the fock matrix, eri tensor contractions, etc.
+```bash
+python -m pip install .
+```
+
+Build the native extension by running `make` in the root directory:
+
+```bash
+make
+```
+
+Tests can be run with:
+
+```bash
+python -m pytest
+```
+
+They include tests for the custom eigenvalue solver,
+building of the fock matrix, ERI tensor contractions, etc.
 
 ## TODO
  - [ ] DIIS
